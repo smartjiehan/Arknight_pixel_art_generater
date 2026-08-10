@@ -757,7 +757,7 @@ function makeVersions(srcCanvas, options = {}) {
   const K = priority > 0 ? Math.round(40 - 34 * priority) : 40;
   const active = priority > 0 ? buildActivePalette(src, K) : null;
   const useActive = !!active;
-  const down = (canvas) => downsampleSaliencyWeighted(canvas, 24, enhance);
+  const down = (canvas) => downsampleSaliencyWeighted(canvas, 22, enhance);
   const A = useActive ? quantizeGridActive(down(src), active) : quantizeGrid(down(src));
   const B_src = boxBlur(src, 2);
   const B = useActive ? quantizeGridActive(down(B_src), active) : quantizeGrid(down(B_src));
@@ -798,7 +798,7 @@ function renderPreviewCanvas(quant, size) {
 // ================== Final one-image ==================
 function renderOneImage(versions, selectedIdx, workId) {
   const sel = versions[selectedIdx];
-  const N = 24, cell = 36;
+  const N = 22, cell = 36;
   const diagramW = cell * N, diagramH = cell * N;
   const previewSize = 480;
   const swatchSize = 70, swatchGap = 10;
