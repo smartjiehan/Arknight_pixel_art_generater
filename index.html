@@ -874,16 +874,16 @@ function renderOneImage(versions, selectedIdx, workId, canvasSize = 24) {
     ctx.beginPath(); ctx.moveTo(dX + i * cell + 0.5, dY); ctx.lineTo(dX + i * cell + 0.5, dY + diagramH); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(dX, dY + i * cell + 0.5); ctx.lineTo(dX + diagramW, dY + i * cell + 0.5); ctx.stroke();
   }
-  // 中央十字辅助线（比普通网格线更深、加粗，方便定位 1/4 象限）
-  ctx.strokeStyle = 'rgba(44, 83, 148, 0.85)';
-  ctx.lineWidth = 1.5;
+  // 中央十字辅助线（黑色、加粗，在 alpha 0.5 色块上非常明显）
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.moveTo(dX, dY + N * cell / 2 + 0.5);
-  ctx.lineTo(dX + diagramW, dY + N * cell / 2 + 0.5);
+  ctx.moveTo(dX, dY + N * cell / 2);
+  ctx.lineTo(dX + diagramW, dY + N * cell / 2);
   ctx.stroke();
   ctx.beginPath();
-  ctx.moveTo(dX + N * cell / 2 + 0.5, dY);
-  ctx.lineTo(dX + N * cell / 2 + 0.5, dY + diagramH);
+  ctx.moveTo(dX + N * cell / 2, dY);
+  ctx.lineTo(dX + N * cell / 2, dY + diagramH);
   ctx.stroke();
   ctx.lineWidth = 2.5; ctx.strokeStyle = 'black';
   ctx.strokeRect(dX, dY, diagramW, diagramH);
