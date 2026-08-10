@@ -152,6 +152,12 @@
         <div class="control-group">
           <h3>裁切</h3>
           <div class="control-row">
+            <span class="label">画布大小</span>
+            <input type="number" id="canvas-size" min="16" max="50" value="22" style="width: 60px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; font-size: 13px; text-align: center;">
+            <span class="value" id="canvas-size-label">× 22</span>
+          </div>
+          <div class="hint">画布边长（正方形），范围 16 - 50</div>
+          <div class="control-row" style="margin-top: 14px;">
             <span class="label">缩放</span>
             <input type="range" id="zoom-slider" min="0.5" max="2" step="0.05" value="1">
             <span class="value" id="zoom-label">1.00x</span>
@@ -741,6 +747,7 @@ function quantizeGrid(grid) { return grid.map(row => row.map(rgb => findClosest(
 
 // ================== 4 versions ==================
 function makeVersions(srcCanvas, options = {}) {
+  const size       = options.size       || 22;
   const enhance    = options.enhance    || 0;
   const sharpness  = options.sharpness  || 0;
   const priority   = options.priority   || 0;
@@ -757,7 +764,7 @@ function makeVersions(srcCanvas, options = {}) {
   const K = priority > 0 ? Math.round(40 - 34 * priority) : 40;
   const active = priority > 0 ? buildActivePalette(src, K) : null;
   const useActive = !!active;
-  const down = (canvas) => downsampleSaliencyWeighted(canvas, 22, enhance);
+  const down = (canvas) => downsampleSaliencyWeighted(canvas, size, enhance);
   const A = useActive ? quantizeGridActive(down(src), active) : quantizeGrid(down(src));
   const B_src = boxBlur(src, 2);
   const B = useActive ? quantizeGridActive(down(B_src), active) : quantizeGrid(down(B_src));
@@ -766,13 +773,14 @@ function makeVersions(srcCanvas, options = {}) {
 
   const signed = (v) => v > 0 ? '+' + Math.round(v * 100) + '%' : Math.round(v * 100) + '%';
   const parts = [];
+  parts.push(`${size}×${size}`);
   if (priority > 0)     parts.push(`主色${K}`);
   if (enhance > 0)      parts.push(`主体${Math.round(enhance*100)}%`);
   if (sharpness > 0)    parts.push(`线条${Math.round(sharpness*100)}%`);
   if (brightness !== 0) parts.push(`亮度${signed(brightness)}`);
   if (saturation !== 0) parts.push(`饱和${signed(saturation)}`);
   if (contrast !== 0)   parts.push(`对比${signed(contrast)}`);
-  const sub = parts.length ? parts.join(' + ') : '区域平均 + LAB';
+  const sub = parts.join(' + ');
   return [
     { id: 'A', name: 'A 干净', sub, quant: A },
     { id: 'B', name: 'B 柔和', sub, quant: B },
@@ -796,9 +804,15 @@ function renderPreviewCanvas(quant, size) {
 }
 
 // ================== Final one-image ==================
-function renderOneImage(versions, selectedIdx, workId) {
+// 列号 / 行字母：i=0 → A, i=25 → Z, i=26 → AA, i=27 → AB, ...
+function colLabel(i) {
+  if (i < 26) return String.fromCharCode(65 + i);
+  return String.fromCharCode(65 + Math.floor(i / 26) - 1) + String.fromCharCode(65 + (i % 26));
+}
+
+function renderOneImage(versions, selectedIdx, workId, canvasSize = 22) {
   const sel = versions[selectedIdx];
-  const N = 22, cell = 36;
+  const N = canvasSize, cell = 36;
   const diagramW = cell * N, diagramH = cell * N;
   const previewSize = 480;
   const swatchSize = 70, swatchGap = 10;
@@ -832,7 +846,7 @@ function renderOneImage(versions, selectedIdx, workId) {
   for (let i = 0; i < N; i++) ctx.fillText(String(i + 1), dX + i * cell + cell / 2, dY - 18);
   ctx.textAlign = 'right';
   for (let i = 0; i < N; i++) {
-    const row = String.fromCharCode(65 + i);
+    const row = colLabel(i);
     ctx.fillText(row, dX - 6, dY + i * cell + cell / 2 + 5);
   }
   ctx.textAlign = 'start';
@@ -882,7 +896,7 @@ function renderOneImage(versions, selectedIdx, workId) {
 }
 
 // ================== UI ==================
-const state = { srcCanvas: null, versions: [], selectedIdx: 0, workId: '' };
+const state = { srcCanvas: null, versions: [], selectedIdx: 0, workId: '', canvasSize: 22 };
 
 function showDebug(msg, isError = false) {
   const bar = $('debug-bar');
@@ -941,6 +955,11 @@ function bindEvents() {
     $('zoom-label').textContent = crop.zoom.toFixed(2) + 'x';
     drawCropPreview();
   });
+
+  $('canvas-size').addEventListener('input', e => {
+    const v = Math.max(16, Math.min(50, parseInt(e.target.value) || 22));
+    $('canvas-size-label').textContent = '× ' + v;
+  });
   $('enhance-slider').addEventListener('input', e => {
     crop.enhance = parseFloat(e.target.value);
     $('enhance-label').textContent = Math.round(crop.enhance * 100) + '%';
@@ -985,7 +1004,10 @@ function bindEvents() {
         octx.drawImage(crop.srcCanvas, cx, cy, size, size, 0, 0, 800, 800);
         state.srcCanvas = out;
         state.workId = 'ID_' + Date.now().toString(36);
+        const canvasSize = Math.max(16, Math.min(50, parseInt($('canvas-size').value) || 22));
+        state.canvasSize = canvasSize;
         state.versions = makeVersions(out, {
+          size: canvasSize,
           enhance: crop.enhance,
           sharpness: crop.sharpness,
           priority: crop.priority,
@@ -1072,7 +1094,7 @@ function renderPreviews() {
 }
 
 function renderResult() {
-  const c = renderOneImage(state.versions, state.selectedIdx, state.workId);
+  const c = renderOneImage(state.versions, state.selectedIdx, state.workId, state.canvasSize);
   const target = $('result-canvas');
   target.width = c.width;
   target.height = c.height;
