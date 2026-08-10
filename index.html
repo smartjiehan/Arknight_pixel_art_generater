@@ -153,8 +153,8 @@
           <h3>裁切</h3>
           <div class="control-row">
             <span class="label">画布大小</span>
-            <input type="number" id="canvas-size" min="4" max="100" value="22" style="width: 60px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; font-size: 13px; text-align: center;">
-            <span class="value" id="canvas-size-label">× 22</span>
+            <input type="number" id="canvas-size" min="4" max="100" value="24" style="width: 60px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; font-size: 13px; text-align: center;">
+            <span class="value" id="canvas-size-label">× 24</span>
           </div>
           <div class="hint">画布边长（正方形），范围 4 - 100，建议 16 - 50</div>
           <div class="control-row" style="margin-top: 14px;">
@@ -747,7 +747,7 @@ function quantizeGrid(grid) { return grid.map(row => row.map(rgb => findClosest(
 
 // ================== 4 versions ==================
 function makeVersions(srcCanvas, options = {}) {
-  const size       = options.size       || 22;
+  const size       = options.size       || 24;
   const enhance    = options.enhance    || 0;
   const sharpness  = options.sharpness  || 0;
   const priority   = options.priority   || 0;
@@ -817,7 +817,7 @@ function colLabel(i) {
   return s;
 }
 
-function renderOneImage(versions, selectedIdx, workId, canvasSize = 22) {
+function renderOneImage(versions, selectedIdx, workId, canvasSize = 24) {
   const sel = versions[selectedIdx];
   const N = canvasSize, cell = 36;
   const diagramW = cell * N, diagramH = cell * N;
@@ -874,6 +874,17 @@ function renderOneImage(versions, selectedIdx, workId, canvasSize = 22) {
     ctx.beginPath(); ctx.moveTo(dX + i * cell + 0.5, dY); ctx.lineTo(dX + i * cell + 0.5, dY + diagramH); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(dX, dY + i * cell + 0.5); ctx.lineTo(dX + diagramW, dY + i * cell + 0.5); ctx.stroke();
   }
+  // 中央十字辅助线（比普通网格线更深、加粗，方便定位 1/4 象限）
+  ctx.strokeStyle = 'rgba(44, 83, 148, 0.85)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(dX, dY + N * cell / 2 + 0.5);
+  ctx.lineTo(dX + diagramW, dY + N * cell / 2 + 0.5);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(dX + N * cell / 2 + 0.5, dY);
+  ctx.lineTo(dX + N * cell / 2 + 0.5, dY + diagramH);
+  ctx.stroke();
   ctx.lineWidth = 2.5; ctx.strokeStyle = 'black';
   ctx.strokeRect(dX, dY, diagramW, diagramH);
 
@@ -903,7 +914,7 @@ function renderOneImage(versions, selectedIdx, workId, canvasSize = 22) {
 }
 
 // ================== UI ==================
-const state = { srcCanvas: null, versions: [], selectedIdx: 0, workId: '', canvasSize: 22 };
+const state = { srcCanvas: null, versions: [], selectedIdx: 0, workId: '', canvasSize: 24 };
 
 function showDebug(msg, isError = false) {
   const bar = $('debug-bar');
@@ -964,7 +975,7 @@ function bindEvents() {
   });
 
   $('canvas-size').addEventListener('input', e => {
-    const v = Math.max(4, Math.min(100, parseInt(e.target.value) || 22));
+    const v = Math.max(4, Math.min(100, parseInt(e.target.value) || 24));
     $('canvas-size-label').textContent = '× ' + v;
   });
   $('enhance-slider').addEventListener('input', e => {
@@ -1011,7 +1022,7 @@ function bindEvents() {
         octx.drawImage(crop.srcCanvas, cx, cy, size, size, 0, 0, 800, 800);
         state.srcCanvas = out;
         state.workId = 'ID_' + Date.now().toString(36);
-        const canvasSize = Math.max(4, Math.min(100, parseInt($('canvas-size').value) || 22));
+        const canvasSize = Math.max(4, Math.min(100, parseInt($('canvas-size').value) || 24));
         state.canvasSize = canvasSize;
         state.versions = makeVersions(out, {
           size: canvasSize,
