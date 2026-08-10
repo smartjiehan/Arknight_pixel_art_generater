@@ -1,0 +1,1085 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>拼豆图纸生成器</title>
+<style>
+  :root {
+    --bg: #EEF3FA;
+    --card: #FFFFFF;
+    --soft: #F4F8FD;
+    --primary: #4A7BC8;
+    --primary-light: #6F95D6;
+    --primary-dark: #2C5394;
+    --text: #1F2D3D;
+    --text-muted: #7A8AA0;
+    --border: #D6E0EC;
+    --shadow: 0 2px 12px rgba(74, 123, 200, 0.08);
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    max-width: 1200px; margin: 0 auto; padding: 32px 24px 60px;
+    background: var(--bg); color: var(--text);
+    line-height: 1.5;
+  }
+  h1 { font-size: 24px; font-weight: 700; margin: 0; color: var(--primary-dark); letter-spacing: 0.5px; }
+  .subtitle { color: var(--text-muted); font-size: 14px; margin: 4px 0 28px; }
+
+  section {
+    background: var(--card); border-radius: 16px;
+    padding: 24px; margin-bottom: 18px;
+    box-shadow: var(--shadow);
+  }
+  h2 { font-size: 15px; font-weight: 600; color: var(--primary-dark); margin: 0 0 16px; letter-spacing: 0.5px; }
+  h3 { font-size: 12px; font-weight: 600; color: var(--text-muted); margin: 0 0 10px; letter-spacing: 1px; text-transform: uppercase; }
+
+  /* 上传 */
+  #dropzone {
+    border: 2px dashed var(--border); border-radius: 12px;
+    padding: 40px; text-align: center; cursor: pointer;
+    color: var(--text-muted); transition: all 0.2s;
+  }
+  #dropzone:hover, #dropzone.dragover { border-color: var(--primary); background: #F4F8FE; color: var(--primary); }
+
+  /* 裁切区 */
+  .crop-area { display: flex; gap: 20px; flex-wrap: wrap; }
+  .crop-main { flex: 0 0 auto; }
+  .crop-side { flex: 1 1 320px; min-width: 280px; }
+  #crop-canvas { display: block; border: 1px solid var(--border); border-radius: 8px; background: #FAFCFF; cursor: crosshair; max-width: 100%; }
+  #crop-preview { display: block; border: 1px solid var(--border); border-radius: 8px; image-rendering: pixelated; width: 240px; height: 240px; background: white; margin-bottom: 16px; }
+
+  /* 控件分组 */
+  .control-group { background: var(--soft); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+  .control-group h3 { margin: 0 0 12px; }
+  .control-row { display: flex; align-items: center; gap: 10px; }
+  .control-row .label { font-size: 13px; font-weight: 500; color: var(--text); min-width: 60px; }
+  .control-row .value { font-size: 12px; color: var(--text-muted); min-width: 42px; text-align: right; font-variant-numeric: tabular-nums; }
+  .control-row input[type=range] { flex: 1; }
+  .hint { font-size: 11px; color: var(--text-muted); margin: 4px 0 0 70px; line-height: 1.4; }
+
+  /* 滑块样式（蓝色） */
+  input[type=range] {
+    -webkit-appearance: none; appearance: none;
+    height: 4px; background: var(--border); border-radius: 2px; outline: none;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 16px; height: 16px; border-radius: 50%;
+    background: var(--primary); cursor: pointer; border: 2px solid white;
+    box-shadow: 0 2px 6px rgba(74, 123, 200, 0.4);
+    transition: transform 0.1s;
+  }
+  input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.15); }
+  input[type=range]::-moz-range-thumb {
+    width: 16px; height: 16px; border-radius: 50%;
+    background: var(--primary); cursor: pointer; border: 2px solid white;
+  }
+
+  /* 按钮 */
+  button {
+    padding: 9px 18px; border: 1px solid var(--border);
+    background: white; color: var(--text);
+    border-radius: 8px; cursor: pointer; font-size: 13px;
+    transition: all 0.15s; font-weight: 500;
+    font-family: inherit;
+  }
+  button:hover { border-color: var(--primary); color: var(--primary); }
+  button.primary {
+    background: var(--primary); color: white; border-color: var(--primary);
+  }
+  button.primary:hover {
+    background: var(--primary-dark); border-color: var(--primary-dark); color: white;
+    box-shadow: 0 4px 12px rgba(74, 123, 200, 0.3);
+  }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button:disabled:hover { background: var(--primary); color: white; }
+
+  /* 预览卡片 */
+  .row { display: flex; gap: 14px; flex-wrap: wrap; }
+  .preview-card {
+    background: white; border: 2px solid var(--border);
+    border-radius: 12px; padding: 14px; cursor: pointer;
+    transition: all 0.15s; width: 260px;
+  }
+  .preview-card.selected {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(74, 123, 200, 0.2);
+  }
+  .preview-card canvas { display: block; image-rendering: pixelated; width: 100%; height: auto; border-radius: 6px; }
+  .preview-meta { margin-bottom: 8px; }
+  .preview-meta strong { font-size: 13px; }
+  .preview-meta .muted { font-size: 11px; color: var(--text-muted); }
+
+  /* 调试条 */
+  #debug-bar {
+    display: none; background: #E8F0FB; color: var(--primary-dark);
+    padding: 10px 14px; margin: 0 0 12px; border-radius: 8px;
+    font-size: 12px;
+  }
+  #debug-bar.error { background: #FBE8E8; color: #B33; }
+
+  /* 工具栏 */
+  .toolbar { display: flex; gap: 8px; margin: 0 0 16px; }
+  #result-canvas { display: block; border: 1px solid var(--border); border-radius: 12px; background: white; max-width: 100%; }
+</style>
+</head>
+<body>
+  <h1>拼豆图纸生成器</h1>
+  <p class="subtitle">上传 → 裁切与调整 → 4 版预览 → 一图流</p>
+
+  <section>
+    <h2>上传图片</h2>
+    <div id="debug-bar"></div>
+    <div id="dropzone">
+      <p style="margin: 0;">点击或拖拽图片到此处</p>
+    </div>
+    <input type="file" id="file-input" accept="image/*" hidden>
+    <button id="reset-btn" style="margin-top: 14px; display: none;">换一个图</button>
+  </section>
+
+  <section id="crop-section" hidden>
+    <h2>裁切与调整</h2>
+    <div class="crop-area">
+      <div class="crop-main">
+        <canvas id="crop-canvas" width="600" height="600"></canvas>
+      </div>
+      <div class="crop-side">
+        <h3>预览</h3>
+        <canvas id="crop-preview" width="240" height="240"></canvas>
+
+        <div class="control-group">
+          <h3>裁切</h3>
+          <div class="control-row">
+            <span class="label">缩放</span>
+            <input type="range" id="zoom-slider" min="0.5" max="2" step="0.05" value="1">
+            <span class="value" id="zoom-label">1.00x</span>
+          </div>
+          <div class="hint">调整裁切框内主体的远近，&gt;1 拉近，&lt;1 拉远</div>
+        </div>
+
+        <div class="control-group">
+          <h3>画面调整</h3>
+          <div class="control-row">
+            <span class="label">亮度</span>
+            <input type="range" id="brightness-slider" min="-1" max="1" step="0.05" value="0">
+            <span class="value" id="brightness-label">0</span>
+          </div>
+          <div class="hint">整体明暗，正值变亮，负值变暗</div>
+
+          <div class="control-row" style="margin-top: 14px;">
+            <span class="label">饱和度</span>
+            <input type="range" id="saturation-slider" min="-1" max="1" step="0.05" value="0">
+            <span class="value" id="saturation-label">0</span>
+          </div>
+          <div class="hint">颜色鲜艳程度，-100% 转为灰度图</div>
+
+          <div class="control-row" style="margin-top: 14px;">
+            <span class="label">对比度</span>
+            <input type="range" id="contrast-slider" min="-1" max="1" step="0.05" value="0">
+            <span class="value" id="contrast-label">0</span>
+          </div>
+          <div class="hint">亮部更亮、暗部更暗（线性方式）</div>
+
+          <div class="control-row" style="margin-top: 14px;">
+            <span class="label">线条清晰</span>
+            <input type="range" id="sharpness-slider" min="0" max="1" step="0.05" value="0">
+            <span class="value" id="sharpness-label">0%</span>
+          </div>
+          <div class="hint">提对比度让色块边界更硬、画风更像素</div>
+        </div>
+
+        <div class="control-group">
+          <h3>识别</h3>
+          <div class="control-row">
+            <span class="label">主体强化</span>
+            <input type="range" id="enhance-slider" min="0" max="1" step="0.05" value="0">
+            <span class="value" id="enhance-label">0%</span>
+          </div>
+          <div class="hint">自动检测画面中的主体，弱化背景</div>
+
+          <div class="control-row" style="margin-top: 14px;">
+            <span class="label">主色优先</span>
+            <input type="range" id="priority-slider" min="0" max="1" step="0.05" value="0">
+            <span class="value" id="priority-label">0%</span>
+          </div>
+          <div class="hint">只取图中最显著的颜色（高饱和），剔除灰</div>
+        </div>
+
+        <div style="display: flex; gap: 8px; margin-top: 4px;">
+          <button class="primary" id="apply-crop" style="flex: 1;">确定 → 生成 4 版</button>
+          <button id="reset-crop">重置</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="previews-section" hidden>
+    <h2>4 版预览</h2>
+    <div class="row" id="previews"></div>
+  </section>
+
+  <section id="result-section" hidden>
+    <h2>一图流图纸</h2>
+    <div class="toolbar">
+      <button class="primary" id="download-png">下载 PNG</button>
+    </div>
+    <canvas id="result-canvas"></canvas>
+  </section>
+
+<script>
+// ================== Palette ==================
+let PALETTE = [];
+let PALETTE_LAB = [];
+
+async function loadPalette() {
+  const r = await fetch('palette.json');
+  const data = await r.json();
+  PALETTE = data.colors;
+  PALETTE_LAB = PALETTE.map(c => ({...c, lab: rgbToLab(c.rgb)}));
+}
+
+// ================== Color math ==================
+function rgbToLab([r, g, b]) {
+  const f = c => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  const R = f(r), G = f(g), B = f(b);
+  let X = R * 0.4124564 + G * 0.3575761 + B * 0.1804375;
+  let Y = R * 0.2126729 + G * 0.7151522 + B * 0.0721750;
+  let Z = R * 0.0193339 + G * 0.1191920 + B * 0.9503041;
+  X /= 0.95047; Y /= 1.0; Z /= 1.08883;
+  const g_ = t => t > 0.008856 ? Math.cbrt(t) : (7.787 * t + 16 / 116);
+  return [116 * g_(Y) - 16, 500 * (g_(X) - g_(Y)), 200 * (g_(Y) - g_(Z))];
+}
+function dist2(a, b) { return (a[0]-b[0])**2 + (a[1]-b[1])**2 + (a[2]-b[2])**2; }
+function findClosest(rgb) {
+  const lab = rgbToLab(rgb);
+  let best = 0, bestD = Infinity;
+  for (let i = 0; i < PALETTE_LAB.length; i++) {
+    const d = dist2(lab, PALETTE_LAB[i].lab);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return PALETTE[best];
+}
+function luminance(rgb) { return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255; }
+function textColorFor(rgb) { return luminance(rgb) > 0.5 ? '#000' : '#fff'; }
+
+// ================== Helpers ==================
+function loadImage(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = URL.createObjectURL(file);
+  });
+}
+function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+const $ = (id) => document.getElementById(id);
+
+// ================== Crop state ==================
+const crop = {
+  srcCanvas: null,
+  dispCanvas: null, dispCtx: null,
+  previewCanvas: null, previewCtx: null,
+  imgW: 0, imgH: 0,
+  scale: 1, offX: 0, offY: 0,
+  cropX: 0, cropY: 0, cropSize: 0,
+  zoom: 1.0, enhance: 0, sharpness: 0, priority: 0,
+  brightness: 0, saturation: 0, contrast: 0,
+  dragMode: null, dragStart: null
+};
+
+function initCrop(srcCanvas) {
+  crop.srcCanvas = srcCanvas;
+  crop.imgW = srcCanvas.width;
+  crop.imgH = srcCanvas.height;
+  crop.dispCanvas = $('crop-canvas');
+  crop.dispCtx = crop.dispCanvas.getContext('2d');
+  const maxW = crop.dispCanvas.width, maxH = crop.dispCanvas.height;
+  crop.scale = Math.min(maxW / crop.imgW, maxH / crop.imgH);
+  crop.dispW = crop.imgW * crop.scale;
+  crop.dispH = crop.imgH * crop.scale;
+  crop.offX = (maxW - crop.dispW) / 2;
+  crop.offY = (maxH - crop.dispH) / 2;
+  const minDim = Math.min(crop.imgW, crop.imgH);
+  crop.cropSize = minDim * 0.8;
+  crop.cropX = (crop.imgW - crop.cropSize) / 2;
+  crop.cropY = (crop.imgH - crop.cropSize) / 2;
+  crop.zoom = 1.0; crop.enhance = 0; crop.sharpness = 0; crop.priority = 0;
+  crop.brightness = 0; crop.saturation = 0; crop.contrast = 0;
+  $('zoom-slider').value = 1; $('zoom-label').textContent = '1.00x';
+  $('enhance-slider').value = 0; $('enhance-label').textContent = '0%';
+  $('sharpness-slider').value = 0; $('sharpness-label').textContent = '0%';
+  $('priority-slider').value = 0; $('priority-label').textContent = '0%';
+  $('brightness-slider').value = 0; $('brightness-label').textContent = '0';
+  $('saturation-slider').value = 0; $('saturation-label').textContent = '0';
+  $('contrast-slider').value = 0; $('contrast-label').textContent = '0';
+  crop.previewCanvas = $('crop-preview');
+  crop.previewCtx = crop.previewCanvas.getContext('2d');
+  drawCropCanvas();
+  drawCropPreview();
+}
+
+function drawCropCanvas() {
+  const ctx = crop.dispCtx;
+  const W = crop.dispCanvas.width, H = crop.dispCanvas.height;
+  ctx.fillStyle = '#FAFCFF';
+  ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(crop.srcCanvas, crop.offX, crop.offY, crop.dispW, crop.dispH);
+  const fx = crop.offX + crop.cropX * crop.scale;
+  const fy = crop.offY + crop.cropY * crop.scale;
+  const fs = crop.cropSize * crop.scale;
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(0, 0, W, fy);
+  ctx.fillRect(0, fy + fs, W, H - fy - fs);
+  ctx.fillRect(0, fy, fx, fs);
+  ctx.fillRect(fx + fs, fy, W - fx - fs, fs);
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 3; i++) {
+    ctx.beginPath();
+    ctx.moveTo(fx + fs * i / 3, fy);
+    ctx.lineTo(fx + fs * i / 3, fy + fs);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(fx, fy + fs * i / 3);
+    ctx.lineTo(fx + fs, fy + fs * i / 3);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'white'; ctx.lineWidth = 2.5;
+  ctx.strokeRect(fx, fy, fs, fs);
+  const corners = [[fx, fy], [fx + fs, fy], [fx, fy + fs], [fx + fs, fy + fs]];
+  const hs = 7;
+  ctx.fillStyle = 'white';
+  ctx.strokeStyle = '#4A7BC8';
+  ctx.lineWidth = 2;
+  corners.forEach(([x, y]) => {
+    ctx.fillRect(x - hs, y - hs, hs * 2, hs * 2);
+    ctx.strokeRect(x - hs, y - hs, hs * 2, hs * 2);
+  });
+}
+
+function getCropMousePos(e) {
+  const rect = crop.dispCanvas.getBoundingClientRect();
+  const sx = crop.dispCanvas.width / rect.width;
+  const sy = crop.dispCanvas.height / rect.height;
+  return { x: (e.clientX - rect.left) * sx, y: (e.clientY - rect.top) * sy };
+}
+
+function hitTest(mx, my) {
+  const fx = crop.offX + crop.cropX * crop.scale;
+  const fy = crop.offY + crop.cropY * crop.scale;
+  const fs = crop.cropSize * crop.scale;
+  const hs = 12;
+  if (Math.abs(mx - fx) < hs && Math.abs(my - fy) < hs) return 'resizeTL';
+  if (Math.abs(mx - (fx + fs)) < hs && Math.abs(my - fy) < hs) return 'resizeTR';
+  if (Math.abs(mx - fx) < hs && Math.abs(my - (fy + fs)) < hs) return 'resizeBL';
+  if (Math.abs(mx - (fx + fs)) < hs && Math.abs(my - (fy + fs)) < hs) return 'resizeBR';
+  if (mx > fx && mx < fx + fs && my > fy && my < fy + fs) return 'move';
+  return null;
+}
+
+function applyDrag(mx, my) {
+  if (!crop.dragMode) return;
+  const dx = (mx - crop.dragStart.x) / crop.scale;
+  const dy = (my - crop.dragStart.y) / crop.scale;
+  const minDim = Math.min(crop.imgW, crop.imgH);
+  if (crop.dragMode === 'move') {
+    crop.cropX = Math.max(0, Math.min(crop.imgW - crop.cropSize, crop.dragStart.cropX + dx));
+    crop.cropY = Math.max(0, Math.min(crop.imgH - crop.cropSize, crop.dragStart.cropY + dy));
+  } else {
+    let newSize = crop.dragStart.cropSize;
+    if (crop.dragMode === 'resizeBR') newSize += Math.max(dx, dy);
+    else if (crop.dragMode === 'resizeTR') newSize += Math.max(dx, -dy);
+    else if (crop.dragMode === 'resizeBL') newSize += Math.max(-dx, dy);
+    else if (crop.dragMode === 'resizeTL') newSize += Math.max(-dx, -dy);
+    newSize = Math.max(minDim * 0.1, Math.min(minDim, newSize));
+    if (crop.dragMode === 'resizeTL') {
+      crop.cropX = crop.dragStart.cropX + (crop.dragStart.cropSize - newSize);
+      crop.cropY = crop.dragStart.cropY + (crop.dragStart.cropSize - newSize);
+    } else if (crop.dragMode === 'resizeTR') {
+      crop.cropY = crop.dragStart.cropY + (crop.dragStart.cropSize - newSize);
+    } else if (crop.dragMode === 'resizeBL') {
+      crop.cropX = crop.dragStart.cropX + (crop.dragStart.cropSize - newSize);
+    }
+    crop.cropSize = newSize;
+    crop.cropX = Math.max(0, Math.min(crop.imgW - crop.cropSize, crop.cropX));
+    crop.cropY = Math.max(0, Math.min(crop.imgH - crop.cropSize, crop.cropY));
+  }
+  drawCropCanvas();
+  drawCropPreview();
+}
+
+function getEffectiveCrop() {
+  const eff = crop.cropSize / crop.zoom;
+  const cx = crop.cropX + (crop.cropSize - eff) / 2;
+  const cy = crop.cropY + (crop.cropSize - eff) / 2;
+  return { cx, cy, size: eff };
+}
+
+function drawCropPreview() {
+  const ctx = crop.previewCtx;
+  const W = crop.previewCanvas.width, H = crop.previewCanvas.height;
+  ctx.fillStyle = 'white';
+  ctx.fillRect(0, 0, W, H);
+  const { cx, cy, size } = getEffectiveCrop();
+  if (size <= 1) return;
+  const tmp = makeCanvas(size, size);
+  tmp.getContext('2d').drawImage(crop.srcCanvas, cx, cy, size, size, 0, 0, size, size);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(tmp, 0, 0, W, H);
+}
+
+// ================== Image processing ==================
+function downsampleBox(srcCanvas, n) {
+  const sw = srcCanvas.width, sh = srcCanvas.height;
+  const data = srcCanvas.getContext('2d').getImageData(0, 0, sw, sh).data;
+  const result = [];
+  const cellW = sw / n, cellH = sh / n;
+  for (let y = 0; y < n; y++) {
+    const row = [];
+    for (let x = 0; x < n; x++) {
+      const x0 = Math.floor(x * cellW), x1 = Math.max(x0 + 1, Math.floor((x + 1) * cellW));
+      const y0 = Math.floor(y * cellH), y1 = Math.max(y0 + 1, Math.floor((y + 1) * cellH));
+      let r = 0, g = 0, b = 0, cnt = 0;
+      for (let py = y0; py < y1; py++) for (let px = x0; px < x1; px++) {
+        const idx = (py * sw + px) * 4;
+        r += data[idx]; g += data[idx + 1]; b += data[idx + 2]; cnt++;
+      }
+      row.push([Math.round(r / cnt), Math.round(g / cnt), Math.round(b / cnt)]);
+    }
+    result.push(row);
+  }
+  return result;
+}
+
+function saliencyMap(srcCanvas) {
+  const sw = srcCanvas.width, sh = srcCanvas.height;
+  const data = srcCanvas.getContext('2d').getImageData(0, 0, sw, sh).data;
+  const sal = new Float32Array(sw * sh);
+  for (let y = 1; y < sh - 1; y++) {
+    for (let x = 1; x < sw - 1; x++) {
+      const idx = (y * sw + x) * 4;
+      const r = data[idx], g = data[idx+1], b = data[idx+2];
+      let sum = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nidx = ((y + dy) * sw + (x + dx)) * 4;
+        sum += Math.abs(r - data[nidx]) + Math.abs(g - data[nidx+1]) + Math.abs(b - data[nidx+2]);
+      }
+      sal[y * sw + x] = sum;
+    }
+  }
+  let maxS = 0;
+  for (let i = 0; i < sal.length; i++) if (sal[i] > maxS) maxS = sal[i];
+  if (maxS > 0) for (let i = 0; i < sal.length; i++) sal[i] /= maxS;
+  return sal;
+}
+
+function downsampleSaliencyWeighted(srcCanvas, n, strength = 0.5) {
+  if (strength <= 0) return downsampleBox(srcCanvas, n);
+  const sw = srcCanvas.width, sh = srcCanvas.height;
+  const data = srcCanvas.getContext('2d').getImageData(0, 0, sw, sh).data;
+  const sal = saliencyMap(srcCanvas);
+  const result = [];
+  const cellW = sw / n, cellH = sh / n;
+  for (let y = 0; y < n; y++) {
+    const row = [];
+    for (let x = 0; x < n; x++) {
+      const x0 = Math.floor(x * cellW), x1 = Math.max(x0 + 1, Math.floor((x + 1) * cellW));
+      const y0 = Math.floor(y * cellH), y1 = Math.max(y0 + 1, Math.floor((y + 1) * cellH));
+      let r = 0, g = 0, b = 0, cnt = 0;
+      for (let py = y0; py < y1; py++) for (let px = x0; px < x1; px++) {
+        const idx = (py * sw + px) * 4;
+        r += data[idx]; g += data[idx+1]; b += data[idx+2]; cnt++;
+      }
+      const baseR = r / cnt, baseG = g / cnt, baseB = b / cnt;
+      const topN = Math.max(1, Math.floor(cnt * 0.3));
+      const top = [];
+      for (let py = y0; py < y1; py++) for (let px = x0; px < x1; px++) {
+        const idx = (py * sw + px) * 4;
+        top.push([data[idx], data[idx+1], data[idx+2], sal[py * sw + px]]);
+      }
+      top.sort((a, b) => b[3] - a[3]);
+      let sR = 0, sG = 0, sB = 0;
+      for (let i = 0; i < topN; i++) { sR += top[i][0]; sG += top[i][1]; sB += top[i][2]; }
+      sR /= topN; sG /= topN; sB /= topN;
+      row.push([
+        Math.round(baseR * (1 - strength) + sR * strength),
+        Math.round(baseG * (1 - strength) + sG * strength),
+        Math.round(baseB * (1 - strength) + sB * strength),
+      ]);
+    }
+    result.push(row);
+  }
+  return result;
+}
+
+function samplePixels(canvas, n) {
+  const ctx = canvas.getContext('2d');
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  const samples = [];
+  for (let i = 0; i < n; i++) {
+    const x = Math.floor(Math.random() * canvas.width);
+    const y = Math.floor(Math.random() * canvas.height);
+    const idx = (y * canvas.width + x) * 4;
+    samples.push([data[idx], data[idx+1], data[idx+2]]);
+  }
+  return samples;
+}
+
+function kmeansRGB(points, k, iters = 10) {
+  if (points.length <= k) return points.slice();
+  const centers = [];
+  const used = new Set();
+  while (centers.length < k) {
+    const i = Math.floor(Math.random() * points.length);
+    if (!used.has(i)) { used.add(i); centers.push([...points[i]]); }
+  }
+  for (let it = 0; it < iters; it++) {
+    const clusters = Array.from({length: k}, () => []);
+    for (const p of points) {
+      let best = 0, bestD = Infinity;
+      for (let i = 0; i < k; i++) {
+        const d = (p[0]-centers[i][0])**2 + (p[1]-centers[i][1])**2 + (p[2]-centers[i][2])**2;
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      clusters[best].push(p);
+    }
+    for (let i = 0; i < k; i++) {
+      if (clusters[i].length > 0) {
+        const avg = [0, 0, 0];
+        for (const p of clusters[i]) { avg[0] += p[0]; avg[1] += p[1]; avg[2] += p[2]; }
+        centers[i] = [avg[0]/clusters[i].length, avg[1]/clusters[i].length, avg[2]/clusters[i].length];
+      }
+    }
+  }
+  return centers;
+}
+
+function buildActivePalette(canvas, K) {
+  const samples = samplePixels(canvas, 500);
+  const centers = kmeansRGB(samples, K, 12);
+  const active = new Set();
+  const findClosestLab = (lab) => {
+    let best = 0, bestD = Infinity;
+    for (let i = 0; i < PALETTE_LAB.length; i++) {
+      const d = dist2(lab, PALETTE_LAB[i].lab);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  };
+  for (const c of centers) {
+    const lab = rgbToLab([Math.round(c[0]), Math.round(c[1]), Math.round(c[2])]);
+    const centerChroma = Math.sqrt(lab[1] ** 2 + lab[2] ** 2);
+    if (centerChroma < 10) { active.add(findClosestLab(lab)); continue; }
+    const centerHue = Math.atan2(lab[2], lab[1]);
+    let best = -1, bestScore = -Infinity;
+    for (let i = 0; i < PALETTE_LAB.length; i++) {
+      const cc = PALETTE_LAB[i].lab;
+      const cChroma = Math.sqrt(cc[1] ** 2 + cc[2] ** 2);
+      if (cChroma < 8) continue;
+      const cHue = Math.atan2(cc[2], cc[1]);
+      let hueDiff = Math.abs(centerHue - cHue);
+      if (hueDiff > Math.PI) hueDiff = 2 * Math.PI - hueDiff;
+      if (hueDiff < 30 * Math.PI / 180) {
+        const score = cChroma - hueDiff * 40;
+        if (score > bestScore) { bestScore = score; best = i; }
+      }
+    }
+    if (best === -1) best = findClosestLab(lab);
+    active.add(best);
+  }
+  return active;
+}
+
+function quantizeGridActive(grid, active) {
+  if (!active || active.size === 0) return quantizeGrid(grid);
+  const indices = [...active];
+  return grid.map(row => row.map(rgb => {
+    const lab = rgbToLab(rgb);
+    let best = indices[0], bestD = Infinity;
+    for (const i of indices) {
+      const d = dist2(lab, PALETTE_LAB[i].lab);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return PALETTE[best];
+  }));
+}
+
+function boostSaturation(srcCanvas, amount = 0.4) {
+  const ctx = srcCanvas.getContext('2d');
+  const img = ctx.getImageData(0, 0, srcCanvas.width, srcCanvas.height);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const r = img.data[i], g = img.data[i+1], b = img.data[i+2];
+    const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+    img.data[i]   = Math.max(0, Math.min(255, gray + (r - gray) * (1 + amount)));
+    img.data[i+1] = Math.max(0, Math.min(255, gray + (g - gray) * (1 + amount)));
+    img.data[i+2] = Math.max(0, Math.min(255, gray + (b - gray) * (1 + amount)));
+  }
+  ctx.putImageData(img, 0, 0);
+  return srcCanvas;
+}
+
+function adjustContrast(canvas, amount = 0) {
+  if (amount === 0) return canvas;
+  const gamma = 1.0 - amount * 0.45;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const lut = new Uint8ClampedArray(256);
+  for (let i = 0; i < 256; i++) lut[i] = Math.max(0, Math.min(255, Math.round(255 * Math.pow(i / 255, 1 / gamma))));
+  for (let i = 0; i < img.data.length; i += 4) {
+    img.data[i]   = lut[img.data[i]];
+    img.data[i+1] = lut[img.data[i+1]];
+    img.data[i+2] = lut[img.data[i+2]];
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+function adjustBrightness(canvas, amount = 0) {
+  if (amount === 0) return canvas;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const offset = Math.round(amount * 100);
+  for (let i = 0; i < img.data.length; i += 4) {
+    img.data[i]   = Math.max(0, Math.min(255, img.data[i] + offset));
+    img.data[i+1] = Math.max(0, Math.min(255, img.data[i+1] + offset));
+    img.data[i+2] = Math.max(0, Math.min(255, img.data[i+2] + offset));
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+function adjustSaturation(canvas, amount = 0) {
+  if (amount === 0) return canvas;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const scale = 1 + amount;
+  for (let i = 0; i < img.data.length; i += 4) {
+    const r = img.data[i], g = img.data[i+1], b = img.data[i+2];
+    const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+    img.data[i]   = Math.max(0, Math.min(255, gray + (r - gray) * scale));
+    img.data[i+1] = Math.max(0, Math.min(255, gray + (g - gray) * scale));
+    img.data[i+2] = Math.max(0, Math.min(255, gray + (b - gray) * scale));
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+function adjustLinearContrast(canvas, amount = 0) {
+  if (amount === 0) return canvas;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const factor = 1 + amount;
+  for (let i = 0; i < img.data.length; i += 4) {
+    img.data[i]   = Math.max(0, Math.min(255, 128 + (img.data[i]   - 128) * factor));
+    img.data[i+1] = Math.max(0, Math.min(255, 128 + (img.data[i+1] - 128) * factor));
+    img.data[i+2] = Math.max(0, Math.min(255, 128 + (img.data[i+2] - 128) * factor));
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+function boxBlur(srcCanvas, radius = 2) {
+  const sw = srcCanvas.width, sh = srcCanvas.height;
+  const src = srcCanvas.getContext('2d').getImageData(0, 0, sw, sh).data;
+  const out = new Uint8ClampedArray(src.length);
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      let r = 0, g = 0, b = 0, cnt = 0;
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          const px = x + dx, py = y + dy;
+          if (px < 0 || px >= sw || py < 0 || py >= sh) continue;
+          const idx = (py * sw + px) * 4;
+          r += src[idx]; g += src[idx+1]; b += src[idx+2];
+          cnt++;
+        }
+      }
+      const idx = (y * sw + x) * 4;
+      out[idx] = r / cnt;
+      out[idx+1] = g / cnt;
+      out[idx+2] = b / cnt;
+      out[idx+3] = src[idx+3];
+    }
+  }
+  const c = makeCanvas(sw, sh);
+  c.getContext('2d').putImageData(new ImageData(out, sw, sh), 0, 0);
+  return c;
+}
+
+function unsharpMask(srcCanvas, amount = 0.6) {
+  const sw = srcCanvas.width, sh = srcCanvas.height;
+  const src = srcCanvas.getContext('2d').getImageData(0, 0, sw, sh).data;
+  const blurred = new Uint8ClampedArray(src.length);
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      let r = 0, g = 0, b = 0, cnt = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const px = x + dx, py = y + dy;
+        if (px < 0 || px >= sw || py < 0 || py >= sh) continue;
+        const idx = (py * sw + px) * 4;
+        r += src[idx]; g += src[idx+1]; b += src[idx+2]; cnt++;
+      }
+      const idx = (y * sw + x) * 4;
+      blurred[idx] = r / cnt; blurred[idx+1] = g / cnt; blurred[idx+2] = b / cnt; blurred[idx+3] = src[idx+3];
+    }
+  }
+  const out = new Uint8ClampedArray(src.length);
+  for (let i = 0; i < src.length; i += 4) {
+    for (let k = 0; k < 3; k++) out[i + k] = Math.max(0, Math.min(255, src[i + k] + amount * (src[i + k] - blurred[i + k])));
+    out[i + 3] = src[i + 3];
+  }
+  const c = makeCanvas(sw, sh);
+  c.getContext('2d').putImageData(new ImageData(out, sw, sh), 0, 0);
+  return c;
+}
+
+function quantizeGrid(grid) { return grid.map(row => row.map(rgb => findClosest(rgb))); }
+
+// ================== 4 versions ==================
+function makeVersions(srcCanvas, options = {}) {
+  const enhance    = options.enhance    || 0;
+  const sharpness  = options.sharpness  || 0;
+  const priority   = options.priority   || 0;
+  const brightness = options.brightness || 0;
+  const saturation = options.saturation || 0;
+  const contrast   = options.contrast   || 0;
+
+  let src = srcCanvas;
+  if (brightness !== 0) src = adjustBrightness(src, brightness);
+  if (saturation !== 0) src = adjustSaturation(src, saturation);
+  if (contrast !== 0)   src = adjustLinearContrast(src, contrast);
+  if (sharpness > 0)    src = adjustContrast(src, sharpness);
+
+  const K = priority > 0 ? Math.round(40 - 34 * priority) : 40;
+  const active = priority > 0 ? buildActivePalette(src, K) : null;
+  const useActive = !!active;
+  const down = (canvas) => downsampleSaliencyWeighted(canvas, 24, enhance);
+  const A = useActive ? quantizeGridActive(down(src), active) : quantizeGrid(down(src));
+  const B_src = boxBlur(src, 2);
+  const B = useActive ? quantizeGridActive(down(B_src), active) : quantizeGrid(down(B_src));
+  const C = useActive ? quantizeGridActive(down(boostSaturation(src, 0.5)), active) : quantizeGrid(down(boostSaturation(src, 0.5)));
+  const D = useActive ? quantizeGridActive(down(unsharpMask(src, 0.7)), active) : quantizeGrid(down(unsharpMask(src, 0.7)));
+
+  const signed = (v) => v > 0 ? '+' + Math.round(v * 100) + '%' : Math.round(v * 100) + '%';
+  const parts = [];
+  if (priority > 0)     parts.push(`主色${K}`);
+  if (enhance > 0)      parts.push(`主体${Math.round(enhance*100)}%`);
+  if (sharpness > 0)    parts.push(`线条${Math.round(sharpness*100)}%`);
+  if (brightness !== 0) parts.push(`亮度${signed(brightness)}`);
+  if (saturation !== 0) parts.push(`饱和${signed(saturation)}`);
+  if (contrast !== 0)   parts.push(`对比${signed(contrast)}`);
+  const sub = parts.length ? parts.join(' + ') : '区域平均 + LAB';
+  return [
+    { id: 'A', name: 'A 干净', sub, quant: A },
+    { id: 'B', name: 'B 柔和', sub, quant: B },
+    { id: 'C', name: 'C 鲜艳', sub, quant: C },
+    { id: 'D', name: 'D 锐利', sub, quant: D },
+  ];
+}
+
+// ================== Render preview ==================
+function renderPreviewCanvas(quant, size) {
+  const n = quant.length;
+  const c = makeCanvas(size, size);
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  const cell = size / n;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    ctx.fillStyle = `rgb(${quant[y][x].rgb.join(',')})`;
+    ctx.fillRect(x * cell, y * cell, cell, cell);
+  }
+  return c;
+}
+
+// ================== Final one-image ==================
+function renderOneImage(versions, selectedIdx, workId) {
+  const sel = versions[selectedIdx];
+  const N = 24, cell = 36;
+  const diagramW = cell * N, diagramH = cell * N;
+  const previewSize = 480;
+  const swatchSize = 70, swatchGap = 10;
+  const margin = 40, titleH = 70, previewBlock = previewSize + 30, diagramBlock = 50 + diagramH + 50;
+  const usedIds = new Set();
+  sel.quant.forEach(row => row.forEach(c => usedIds.add(c.id)));
+  const usedList = PALETTE.filter(c => usedIds.has(c.id));
+  const swatchCols = Math.min(usedList.length, 8);
+  const swatchRows = Math.ceil(usedList.length / swatchCols);
+  const swatchBlockH = 50 + swatchRows * (swatchSize + swatchGap) + 20;
+  const W = Math.max(900, diagramW + margin * 2 + 60);
+  const H = margin + titleH + previewBlock + diagramBlock + swatchBlockH;
+  const c = makeCanvas(W, H);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = 'white'; ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = '#1F2D3D'; ctx.font = 'bold 26px sans-serif'; ctx.textBaseline = 'top';
+  ctx.fillText(`作品ID: ${workId}`, margin, margin);
+  ctx.font = '14px sans-serif'; ctx.fillStyle = '#7A8AA0';
+  ctx.fillText(`选定的方案: ${sel.name}  ·  ${sel.sub}`, margin, margin + 36);
+
+  const prevY = margin + titleH;
+  ctx.drawImage(renderPreviewCanvas(sel.quant, previewSize), margin, prevY);
+  ctx.fillStyle = '#7A8AA0'; ctx.font = '13px sans-serif';
+  ctx.fillText('预览图（放大版）', margin, prevY + previewSize + 6);
+
+  const dY = prevY + previewSize + 50, dX = margin;
+  ctx.fillStyle = '#1F2D3D'; ctx.font = 'bold 18px sans-serif';
+  ctx.fillText('图纸', dX, dY - 24);
+  ctx.font = '13px sans-serif'; ctx.fillStyle = 'black'; ctx.textAlign = 'center';
+  for (let i = 0; i < N; i++) ctx.fillText(String(i + 1), dX + i * cell + cell / 2, dY - 18);
+  ctx.textAlign = 'right';
+  for (let i = 0; i < N; i++) {
+    const row = String.fromCharCode(65 + i);
+    ctx.fillText(row, dX - 6, dY + i * cell + cell / 2 + 5);
+  }
+  ctx.textAlign = 'start';
+
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const cc = sel.quant[y][x];
+    const px = dX + x * cell, py = dY + y * cell;
+    ctx.fillStyle = `rgba(${cc.rgb.join(',')}, 0.5)`;
+    ctx.fillRect(px, py, cell, cell);
+    ctx.font = 'bold 12px sans-serif'; ctx.fillStyle = textColorFor(cc.rgb);
+    const lbl = cc.id;
+    const tw = ctx.measureText(lbl).width;
+    ctx.fillText(lbl, px + (cell - tw) / 2, py + (cell - 12) / 2 - 1);
+  }
+
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 1;
+  for (let i = 0; i <= N; i++) {
+    ctx.beginPath(); ctx.moveTo(dX + i * cell + 0.5, dY); ctx.lineTo(dX + i * cell + 0.5, dY + diagramH); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(dX, dY + i * cell + 0.5); ctx.lineTo(dX + diagramW, dY + i * cell + 0.5); ctx.stroke();
+  }
+  ctx.lineWidth = 2.5; ctx.strokeStyle = 'black';
+  ctx.strokeRect(dX, dY, diagramW, diagramH);
+
+  const sY = dY + diagramH + 50;
+  ctx.fillStyle = '#1F2D3D'; ctx.font = 'bold 18px sans-serif'; ctx.textBaseline = 'top';
+  ctx.fillText('色卡（本图实际用到的颜色）', dX, sY - 24);
+  const counts = {};
+  sel.quant.forEach(row => row.forEach(c => { counts[c.id] = (counts[c.id] || 0) + 1; }));
+  const sorted = [...usedList].sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0));
+  sorted.forEach((color, i) => {
+    const row = Math.floor(i / swatchCols);
+    const col = i % swatchCols;
+    const x = dX + col * (swatchSize + swatchGap);
+    const y = sY + row * (swatchSize + swatchGap);
+    ctx.fillStyle = `rgb(${color.rgb.join(',')})`;
+    ctx.fillRect(x, y, swatchSize, swatchSize);
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 1;
+    ctx.strokeRect(x, y, swatchSize, swatchSize);
+    ctx.fillStyle = textColorFor(color.rgb);
+    ctx.font = 'bold 15px sans-serif';
+    const tw = ctx.measureText(color.id).width;
+    ctx.fillText(color.id, x + (swatchSize - tw) / 2, y + (swatchSize - 16) / 2);
+    ctx.font = '10px sans-serif';
+    ctx.fillText(`×${counts[color.id] || 0}`, x + 4, y + swatchSize - 14);
+  });
+  return c;
+}
+
+// ================== UI ==================
+const state = { srcCanvas: null, versions: [], selectedIdx: 0, workId: '' };
+
+function showDebug(msg, isError = false) {
+  const bar = $('debug-bar');
+  bar.textContent = msg;
+  bar.className = isError ? 'error' : '';
+  bar.style.display = msg ? 'block' : 'none';
+}
+
+async function init() {
+  bindEvents();
+  try {
+    await loadPalette();
+    showDebug('palette 加载成功 · 共 ' + PALETTE.length + ' 色');
+    setTimeout(() => showDebug(''), 2000);
+  } catch (e) {
+    showDebug('palette 加载失败: ' + e.message, true);
+  }
+}
+
+function bindEvents() {
+  const dz = $('dropzone');
+  const fi = $('file-input');
+  dz.addEventListener('click', () => fi.click());
+  dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('dragover'); });
+  dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+  dz.addEventListener('drop', e => {
+    e.preventDefault(); dz.classList.remove('dragover');
+    if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+  });
+  fi.addEventListener('change', e => {
+    if (e.target.files[0]) handleFile(e.target.files[0]);
+  });
+
+  crop.dispCanvas = $('crop-canvas');
+  crop.dispCanvas.addEventListener('mousedown', e => {
+    const { x, y } = getCropMousePos(e);
+    const mode = hitTest(x, y);
+    if (mode) {
+      crop.dragMode = mode;
+      crop.dragStart = { x, y, cropX: crop.cropX, cropY: crop.cropY, cropSize: crop.cropSize };
+      crop.dispCanvas.style.cursor = mode === 'move' ? 'grabbing' : 'nwse-resize';
+    }
+  });
+  window.addEventListener('mousemove', e => {
+    if (!crop.dragMode) return;
+    const { x, y } = getCropMousePos(e);
+    applyDrag(x, y);
+  });
+  window.addEventListener('mouseup', () => {
+    crop.dragMode = null;
+    if (crop.dispCanvas) crop.dispCanvas.style.cursor = 'crosshair';
+  });
+
+  $('zoom-slider').addEventListener('input', e => {
+    crop.zoom = parseFloat(e.target.value);
+    $('zoom-label').textContent = crop.zoom.toFixed(2) + 'x';
+    drawCropPreview();
+  });
+  $('enhance-slider').addEventListener('input', e => {
+    crop.enhance = parseFloat(e.target.value);
+    $('enhance-label').textContent = Math.round(crop.enhance * 100) + '%';
+  });
+  $('sharpness-slider').addEventListener('input', e => {
+    crop.sharpness = parseFloat(e.target.value);
+    $('sharpness-label').textContent = Math.round(crop.sharpness * 100) + '%';
+  });
+  $('priority-slider').addEventListener('input', e => {
+    crop.priority = parseFloat(e.target.value);
+    $('priority-label').textContent = Math.round(crop.priority * 100) + '%';
+  });
+  const signedLabel = (sliderId, labelId) => {
+    $(sliderId).addEventListener('input', e => {
+      const v = parseFloat(e.target.value);
+      const r = Math.round(v * 100);
+      const obj = { brightness: 'brightness', saturation: 'saturation', contrast: 'contrast' };
+      const key = Object.keys(obj).find(k => sliderId.startsWith(k));
+      crop[key] = v;
+      $(labelId).textContent = r > 0 ? '+' + r : String(r);
+    });
+  };
+  signedLabel('brightness-slider', 'brightness-label');
+  signedLabel('saturation-slider', 'saturation-label');
+  signedLabel('contrast-slider', 'contrast-label');
+
+  $('apply-crop').addEventListener('click', () => {
+    const btn = $('apply-crop');
+    btn.disabled = true;
+    btn.textContent = '生成中...';
+    showDebug('开始生成...');
+    setTimeout(() => {
+      try {
+        if (!crop.srcCanvas) throw new Error('没有源图片，请重新上传');
+        if (PALETTE.length === 0) throw new Error('palette 没加载完，稍等或刷新');
+        const { cx, cy, size } = getEffectiveCrop();
+        if (!size || size < 4) throw new Error('裁切范围太小（size=' + (size || 0) + '），调整后再试');
+        const out = makeCanvas(800, 800);
+        const octx = out.getContext('2d');
+        octx.imageSmoothingEnabled = true;
+        octx.imageSmoothingQuality = 'high';
+        octx.drawImage(crop.srcCanvas, cx, cy, size, size, 0, 0, 800, 800);
+        state.srcCanvas = out;
+        state.workId = 'ID_' + Date.now().toString(36);
+        state.versions = makeVersions(out, {
+          enhance: crop.enhance,
+          sharpness: crop.sharpness,
+          priority: crop.priority,
+          brightness: crop.brightness,
+          saturation: crop.saturation,
+          contrast: crop.contrast,
+        });
+        state.selectedIdx = 0;
+        $('previews-section').hidden = false;
+        $('result-section').hidden = false;
+        $('reset-btn').style.display = '';
+        renderPreviews();
+        renderResult();
+        showDebug('生成成功 · 调整参数后点「重新生成」即可');
+        setTimeout(() => showDebug(''), 3000);
+      } catch (e) {
+        showDebug('生成失败: ' + e.message, true);
+        console.error('apply-crop error:', e);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = state.versions.length > 0 ? '重新生成 4 版' : '确定 → 生成 4 版';
+      }
+    }, 30);
+  });
+
+  $('reset-crop').addEventListener('click', () => {
+    initCrop(crop.srcCanvas);
+  });
+
+  $('reset-btn').addEventListener('click', () => {
+    $('crop-section').hidden = true;
+    $('previews-section').hidden = true;
+    $('result-section').hidden = true;
+    $('reset-btn').style.display = 'none';
+    $('file-input').value = '';
+  });
+
+  $('download-png').addEventListener('click', () => {
+    const c = $('result-canvas');
+    const a = document.createElement('a');
+    a.href = c.toDataURL('image/png');
+    a.download = `${state.workId}_图纸.png`;
+    a.click();
+  });
+}
+
+async function handleFile(file) {
+  const img = await loadImage(file);
+  const c = makeCanvas(img.naturalWidth, img.naturalHeight);
+  c.getContext('2d').drawImage(img, 0, 0);
+  $('crop-section').hidden = false;
+  $('reset-btn').style.display = '';
+  initCrop(c);
+}
+
+function renderPreviews() {
+  const root = $('previews');
+  root.innerHTML = '';
+  state.versions.forEach((v, idx) => {
+    const card = document.createElement('div');
+    card.className = 'preview-card' + (idx === state.selectedIdx ? ' selected' : '');
+    card.innerHTML = `<div class="preview-meta"><strong>${v.name}</strong><br><span class="muted">${v.sub}</span></div>`;
+    const canvas = renderPreviewCanvas(v.quant, 360);
+    card.appendChild(canvas);
+    const btn = document.createElement('button');
+    btn.style.marginTop = '10px';
+    btn.style.width = '100%';
+    btn.textContent = '下载预览 PNG';
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const a = document.createElement('a');
+      a.href = canvas.toDataURL('image/png');
+      a.download = `${state.workId}_${v.id}.png`;
+      a.click();
+    });
+    card.appendChild(btn);
+    card.addEventListener('click', () => {
+      state.selectedIdx = idx;
+      renderPreviews();
+      renderResult();
+    });
+    root.appendChild(card);
+  });
+}
+
+function renderResult() {
+  const c = renderOneImage(state.versions, state.selectedIdx, state.workId);
+  const target = $('result-canvas');
+  target.width = c.width;
+  target.height = c.height;
+  target.getContext('2d').drawImage(c, 0, 0);
+}
+
+init();
+</script>
+</body>
+</html>
