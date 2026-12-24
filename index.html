@@ -1499,7 +1499,12 @@ function bindBoardEvents() {
   bPct('b-priority','b-priority-label');
 
   $('b-generate').addEventListener('click', () => {
-    try { boardGenerate(); showDebug('分板图纸已生成 · 共 ' + board.pages.length + ' 页'); setTimeout(() => showDebug(''), 2500); }
+    try {
+      boardGenerate();
+      const tip = board.mergedFrom > board.mergedTo ? `（已把 ${board.mergedFrom} 板合并为 ${board.mergedTo} 板）` : '';
+      showDebug('分板图纸已生成 · 共 ' + board.pages.length + ' 页' + tip);
+      setTimeout(() => showDebug(''), 2500);
+    }
     catch (err) { showDebug('生成失败: ' + err.message, true); console.error(err); }
   });
   $('b-reset').addEventListener('click', () => {
@@ -2045,6 +2050,112 @@ function boardFilledMatrix(quant) {
   return quant.map(row => row.map(c => c ? 1 : 0));
 }
 
+// 少板搜索：用模拟退火把 k 块 bw×bh 的板摆到「互不重叠 + 完整覆盖」的状态。
+// 允许板伸出网格边界（画外视为空白格），和 boardPack 的约束一致。
+function boardCompactSearch(filled, cols, rows, bw, bh, k, seed, deadline, iters) {
+  // 板可以平移、也可以旋转（bw×bh 与 bh×bw 两种朝向，正方形时旋转无意义所以不试）。
+  // 板还能伸出网格；重叠和覆盖只看网格内的格子（画外没有豆子，不算冲突），与 boardTilesOk 一致。
+  const canRotate = bw !== bh;
+  const n = cols * rows;
+  const fx = [], fy = [];
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (filled[y][x]) { fx.push(x); fy.push(y); }
+  if (!fx.length) return null;
+  const rnd = mulberry32(seed);
+  const cnt = new Uint16Array(n);
+  let unc = fx.length, ov = 0;
+  const boards = [];
+  for (let i = 0; i < k; i++) {
+    const p = Math.floor(rnd() * fx.length);
+    const w = bw, h = bh;
+    boards.push({
+      x: Math.max(-(w - 1), Math.min(cols - 1, fx[p] - Math.floor(rnd() * w))),
+      y: Math.max(-(h - 1), Math.min(rows - 1, fy[p] - Math.floor(rnd() * h))),
+      w, h,
+    });
+  }
+  const clampB = b => {
+    b.x = Math.max(-(b.w - 1), Math.min(cols - 1, b.x));
+    b.y = Math.max(-(b.h - 1), Math.min(rows - 1, b.y));
+    return b;
+  };
+  const apply = (b, d) => {
+    const x0 = Math.max(0, b.x), y0 = Math.max(0, b.y);
+    const x1 = Math.min(cols, b.x + b.w), y1 = Math.min(rows, b.y + b.h);
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = y * cols + x, before = cnt[i];
+      if (d > 0) { cnt[i] = before + 1; if (before === 0) { if (filled[y][x]) unc--; } else ov++; }
+      else { cnt[i] = before - 1; if (before === 1) { if (filled[y][x]) unc++; } else ov--; }
+    }
+  };
+  for (const b of boards) apply(b, 1);
+  const score = () => unc * 100000 + ov * 1000 + k;
+  let cur = score();
+  for (let it = 0; it < iters; it++) {
+    if (unc === 0 && ov === 0) break;
+    if ((it & 1023) === 0 && Date.now() > deadline) break;
+    const t = 1 - it / iters;
+    const j = Math.floor(rnd() * k), old = boards[j];
+    apply(old, -1);
+    let nx = old.x, ny = old.y, nw = old.w, nh = old.h, r = rnd();
+    if (canRotate && r < 0.12) { nw = old.h; nh = old.w; }          // 旋转 90 度
+    else if (r < 0.62) nx += rnd() < 0.5 ? -1 : 1;                   // 平移
+    else if (r < 0.85) ny += rnd() < 0.5 ? -1 : 1;
+    else { nx += Math.round((rnd() - 0.5) * 10); ny += Math.round((rnd() - 0.5) * 10); }
+    boards[j] = clampB({ x: nx, y: ny, w: nw, h: nh }); apply(boards[j], 1);
+    const nxt = score();
+    if (nxt <= cur || rnd() < Math.exp((cur - nxt) / (20000 * t + 10))) cur = nxt;
+    else { apply(boards[j], -1); boards[j] = old; apply(old, 1); cur = score(); }
+  }
+  return (unc === 0 && ov === 0) ? boards.map(b => ({ x: b.x, y: b.y, w: b.w, h: b.h })) : null;
+}
+
+// 生成图纸前把边角上没拼满的板尽量并掉：板数从当前值减一起试，成功才继续减，失败即停。
+// 只在点「生成」时调用，预览渲染不走这里，所以预览图不受影响。
+function boardCompact(filled, cols, rows, bw, bh, boards, budgetMs) {
+  const out = boards.map(b => ({ x: b.x, y: b.y, w: b.w, h: b.h }));
+  if (out.length <= 1) return out;
+  let cells = 0;
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (filled[y][x]) cells++;
+  if (!cells) return out;
+  const minBoards = Math.ceil(cells / (Math.max(1, bw) * Math.max(1, bh)));
+  const deadline = Date.now() + (budgetMs || 600);
+  let best = out;
+  for (let k = out.length - 1; k >= minBoards; k--) {
+    let found = null;
+    // 同一个 k 的几次重启平分剩余时间，别让第一次把预算吃光
+    for (let attempt = 0; attempt < 3 && !found; attempt++) {
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      const r = boardCompactSearch(filled, cols, rows, bw, bh, k, 12345 + attempt * 999, Date.now() + Math.ceil(left / (3 - attempt)), 300000);
+      if (r && boardTilesOk(r, filled, cols, rows)) found = r;
+    }
+    if (!found) break;
+    best = found;
+    if (Date.now() >= deadline) break;
+  }
+  if (best === out) return out;
+  best.sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2) || (a.x + a.w / 2) - (b.x + b.w / 2));
+  return boardTilesOk(best, filled, cols, rows) ? best : out;
+}
+
+// 合并后的板可能伸出补白后的网格，图纸再补一圈空白格把它们包进来（只影响本次生成，不动预览数据）
+function boardExpandLayout(quant, m, boards) {
+  let minX = 0, minY = 0, maxX = m.cols, maxY = m.rows;
+  for (const b of boards) {
+    minX = Math.min(minX, b.x); minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.w); maxY = Math.max(maxY, b.y + b.h);
+  }
+  if (minX === 0 && minY === 0 && maxX === m.cols && maxY === m.rows) return { quant, m, boards };
+  const ox = -minX, oy = -minY, cols = maxX - minX, rows = maxY - minY;
+  const q = Array.from({ length: rows }, () => new Array(cols).fill(null));
+  for (let y = 0; y < m.rows; y++) for (let x = 0; x < m.cols; x++) q[y + oy][x + ox] = quant[y][x];
+  return {
+    quant: q,
+    m: { ...m, cols, rows, ox: (m.ox || 0) + ox, oy: (m.oy || 0) + oy },
+    boards: boards.map(b => ({ x: b.x + ox, y: b.y + oy, w: b.w, h: b.h })),
+  };
+}
+
 function boardInit() {
   if (!board.srcCanvas) return;
   board.brightness = 0; board.saturation = 0; board.contrast = 0; board.sharpness = 0; board.priority = 0;
@@ -2366,7 +2477,12 @@ function boardGenerate() {
   const any = sel.filled.some(row => row.some(v => v));
   if (!any) throw new Error('选区是空的，先圈一下要保留的区域');
   board.workId = 'ID_' + Date.now().toString(36);
-  showBoardPages(renderBoardPages(sel.quant, board.layout, sel.boards, board.workId));
+  // 生成时合并边角上没拼满的板（预览仍用 sel.boards，不受影响）
+  const L = board.layout, m = boardMetrics();
+  const merged = boardCompact(sel.filled, L.cols, L.rows, m.bw, m.bh, sel.boards, 600);
+  const ex = boardExpandLayout(sel.quant, L, merged);
+  board.mergedFrom = sel.boards.length; board.mergedTo = merged.length;
+  showBoardPages(renderBoardPages(ex.quant, ex.m, ex.boards, board.workId));
 }
 
 init();
