@@ -177,6 +177,16 @@
   #board-result-canvas { display: block; border: 1px solid var(--border); border-radius: 12px; background: white; max-width: 100%; }
   .page-tab { padding: 7px 14px; font-size: 12px; }
   .page-tab.active { background: var(--primary); border-color: var(--primary); color: white; }
+
+  /* 窄屏：画布不再固定撑出 602px，侧栏换行到下面 */
+  @media (max-width: 700px) {
+    body { padding: 16px 12px 40px; }
+    .crop-main { flex: 1 1 100%; min-width: 0; }
+    .crop-side { flex: 1 1 100%; min-width: 0; }
+    .crop-area { gap: 12px; }
+    canvas { max-width: 100%; height: auto; }
+    #crop-canvas, #board-canvas { touch-action: none; }
+  }
 </style>
 </head>
 <body>
@@ -331,7 +341,7 @@
           </div>
           <div class="control-row" style="margin-top:12px;">
             <span class="label">豆直径</span>
-            <input type="number" id="b-bead" class="num-input" min="0.5" step="0.1" value="5">
+            <input type="number" id="b-bead" class="num-input" min="1" step="0.1" value="5">
             <span class="value" id="b-grid-label"></span>
           </div>
           <div class="hint">总格数 = 成品尺寸 ÷ 豆子直径</div>
@@ -351,6 +361,12 @@
             <span class="label">高 格</span>
             <input type="number" id="b-bh" class="num-input" min="1" value="29">
           </div>
+          <div class="control-row" style="margin-top:10px;">
+            <label style="font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="b-pack" checked> 生成时拼块省板（搬移/旋转小块，减少实体板）
+            </label>
+          </div>
+          <div class="hint">开启后只影响最终生成的图纸：把每块板上成块的内容当刚性拼块，平移/旋转后塞进更少的实体板里，上方预览不变。关闭则按原来的分板直接出图。</div>
           <div class="hint" id="b-board-label"></div>
         </div>
 
@@ -361,6 +377,8 @@
             <select id="b-tool" style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-family:inherit;font-size:13px;">
               <option value="brush">画笔 · 保留</option>
               <option value="eraser">橡皮 · 剔除</option>
+              <option value="rect">矩形 · 框选保留</option>
+              <option value="rect-erase">矩形 · 框选剔除</option>
               <option value="lasso">套索 · 圈选保留</option>
               <option value="lasso-erase">套索 · 圈选剔除</option>
             </select>
@@ -370,7 +388,7 @@
             <input type="range" id="b-brush" min="2" max="80" step="1" value="18">
             <span class="value" id="b-brush-label">18</span>
           </div>
-          <div class="hint">在画面上涂抹或圈选人物，未选到的部分会被当作背景剔除；不选则默认整张图。套索：按住拖一圈后松开即闭合</div>
+          <div class="hint">在画面上涂抹或圈选人物，未选到的部分会被当作背景剔除；不选则默认整张图。矩形：按住拖出方框后松开；套索：按住拖一圈后松开即闭合</div>
           <div style="display:flex;gap:8px;margin-top:10px;">
             <button id="b-clear-mask" style="flex:1;">清空选区</button>
             <button id="b-full-mask" style="flex:1;">全选</button>
@@ -503,7 +521,24 @@ function findClosest(rgb) {
   return PALETTE[best];
 }
 function luminance(rgb) { return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255; }
-function textColorFor(rgb) { return luminance(rgb) > 0.5 ? '#000' : '#fff'; }
+// 图纸格子和色块都不是纯色铺满：格子用 rgba(rgb, 0.5) 压在白底上，色块是纯色。
+// 按实际画出来的底色（和白色按 alpha 混合）分别算黑/白字的对比度，取高的那个，别再按原始 RGB 拍脑袋。
+function _relLum(rgb) {
+  const f = c => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f(rgb[0]) + 0.7152 * f(rgb[1]) + 0.0722 * f(rgb[2]);
+}
+function _contrast(a, b) { const l1 = _relLum(a), l2 = _relLum(b); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); }
+function textColorFor(rgb, alpha = 1) {
+  const bg = alpha >= 1 ? rgb : rgb.map(v => Math.round(v * alpha + 255 * (1 - alpha)));
+  return _contrast(bg, [0, 0, 0]) >= _contrast(bg, [255, 255, 255]) ? '#000' : '#fff';
+}
+// 「主色优先」的用色上限：按当前色卡总色数等比缩放（0% = 不用限，100% = 只留 15%），
+// 不能写死 40 —— 切到 221/291 色卡后一挪滑块就被砍到 38 色。
+function priorityColorCount(p) {
+  const n = Math.max(2, PALETTE.length || 40);
+  if (!(p > 0)) return n;
+  return Math.max(2, Math.round(n * (1 - 0.85 * p)));
+}
 
 // ================== Helpers ==================
 function loadImage(file) {
@@ -701,7 +736,7 @@ function renderLivePreview() {
 
   const n = currentCanvasSize();
   const grid = downsampleSaliencyWeighted(src, n, crop.enhance);
-  const K = crop.priority > 0 ? Math.round(40 - 34 * crop.priority) : 0;
+  const K = crop.priority > 0 ? priorityColorCount(crop.priority) : 0;
   const active = K > 0 ? buildActivePalette(src, K) : null;
   const quant = active ? quantizeGridActive(grid, active) : quantizeGrid(grid);
   const out = renderPreviewCanvas(quant, W);
@@ -812,10 +847,13 @@ function samplePixels(canvas, n) {
   const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
   const rand = mulberry32(0x9E3779B9);
   const samples = [];
-  for (let i = 0; i < n; i++) {
+  let guard = 0;
+  while (samples.length < n && guard < n * 8) {
+    guard++;
     const x = Math.floor(rand() * canvas.width);
     const y = Math.floor(rand() * canvas.height);
     const idx = (y * canvas.width + x) * 4;
+    if (data[idx + 3] < 8) continue;   // 透明像素（套索/画笔剔除掉的背景）不参与聚类
     samples.push([data[idx], data[idx+1], data[idx+2]]);
   }
   return samples;
@@ -1048,14 +1086,16 @@ function makeVersions(srcCanvas, options = {}) {
   if (contrast !== 0)   src = adjustLinearContrast(src, contrast);
   if (sharpness > 0)    src = adjustContrast(src, sharpness);
 
-  const K = priority > 0 ? Math.round(40 - 34 * priority) : 40;
+  const K = priorityColorCount(priority);
   const active = priority > 0 ? buildActivePalette(src, K) : null;
   const useActive = !!active;
   const down = (canvas) => downsampleSaliencyWeighted(canvas, size, enhance);
   const A = useActive ? quantizeGridActive(down(src), active) : quantizeGrid(down(src));
   const B_src = boxBlur(src, 2);
   const B = useActive ? quantizeGridActive(down(B_src), active) : quantizeGrid(down(B_src));
-  const C = useActive ? quantizeGridActive(down(boostSaturation(src, 0.5)), active) : quantizeGrid(down(boostSaturation(src, 0.5)));
+  // boostSaturation 会原地改画布，先克隆再喂，否则 D 版会带着 C 版的 +50% 饱和度
+  const C_src = boostSaturation(cloneCanvas(src), 0.5);
+  const C = useActive ? quantizeGridActive(down(C_src), active) : quantizeGrid(down(C_src));
   const D = useActive ? quantizeGridActive(down(unsharpMask(src, 0.7)), active) : quantizeGrid(down(unsharpMask(src, 0.7)));
 
   const signed = (v) => v > 0 ? '+' + Math.round(v * 100) + '%' : Math.round(v * 100) + '%';
@@ -1150,7 +1190,7 @@ function renderOneImage(versions, selectedIdx, workId, canvasSize = 24) {
     const px = dX + x * cell, py = dY + y * cell;
     ctx.fillStyle = `rgba(${cc.rgb.join(',')}, 0.5)`;
     ctx.fillRect(px, py, cell, cell);
-    ctx.font = 'bold 12px sans-serif'; ctx.fillStyle = textColorFor(cc.rgb);
+    ctx.font = 'bold 12px sans-serif'; ctx.fillStyle = textColorFor(cc.rgb, 0.5);
     const lbl = cc.id;
     const tw = ctx.measureText(lbl).width;
     ctx.fillText(lbl, px + (cell - tw) / 2, py + (cell - 12) / 2 - 1);
@@ -1244,7 +1284,7 @@ function bindEvents() {
   $('mode-board').addEventListener('click', () => setMode('board'));
 
   crop.dispCanvas = $('crop-canvas');
-  crop.dispCanvas.addEventListener('mousedown', e => {
+  crop.dispCanvas.addEventListener('pointerdown', e => {
     const { x, y } = getCropMousePos(e);
     const mode = hitTest(x, y);
     if (mode) {
@@ -1253,12 +1293,12 @@ function bindEvents() {
       crop.dispCanvas.style.cursor = mode === 'move' ? 'grabbing' : 'nwse-resize';
     }
   });
-  window.addEventListener('mousemove', e => {
+  window.addEventListener('pointermove', e => {
     if (!crop.dragMode) return;
     const { x, y } = getCropMousePos(e);
     applyDrag(x, y);
   });
-  window.addEventListener('mouseup', () => {
+  window.addEventListener('pointerup', () => {
     crop.dragMode = null;
     if (crop.dispCanvas) crop.dispCanvas.style.cursor = 'crosshair';
   });
@@ -1371,6 +1411,11 @@ function bindEvents() {
     $('crop-section').hidden = true;
     $('previews-section').hidden = true;
     $('result-section').hidden = true;
+    // 分板模式那边也要一起收起，并清掉上一张图的预览/图纸
+    $('board-section').hidden = true;
+    $('board-previews-section').hidden = true;
+    $('board-result-section').hidden = true;
+    board.srcCanvas = null; board.versions = []; board.pages = []; board.previewRects = [];
     $('reset-btn').style.display = 'none';
     $('file-input').value = '';
   });
@@ -1423,12 +1468,20 @@ function bindBoardEvents() {
       scheduleLivePreview();
     } catch (err) { showDebug('色卡加载失败: ' + err.message, true); }
   });
-  cv.addEventListener('mousedown', e => {
+  cv.addEventListener('pointerdown', e => {
     if (!board.srcCanvas) return;
+    e.preventDefault();
+    if (cv.setPointerCapture) { try { cv.setPointerCapture(e.pointerId); } catch (_) {} }
     const { x, y } = boardMousePos(e);
     if (board.tool === 'lasso' || board.tool === 'lasso-erase') {
       board.dragMode = 'lasso';
       boardLassoStart(x, y);
+      drawBoardCanvas();
+      return;
+    }
+    if (board.tool === 'rect' || board.tool === 'rect-erase') {
+      board.dragMode = 'rect';
+      boardRectStart(x, y);
       drawBoardCanvas();
       return;
     }
@@ -1437,10 +1490,17 @@ function bindBoardEvents() {
     drawBoardCanvas();
     scheduleBoardPreview();
   });
-  window.addEventListener('mousemove', e => {
+  window.addEventListener('pointermove', e => {
     if (board.dragMode === 'lasso') {
       const { x, y } = boardMousePos(e);
       boardLassoMove(x, y);
+      drawBoardCanvas();
+      scheduleBoardPreview(140);
+      return;
+    }
+    if (board.dragMode === 'rect') {
+      const { x, y } = boardMousePos(e);
+      boardRectMove(x, y);
       drawBoardCanvas();
       scheduleBoardPreview(140);
       return;
@@ -1451,15 +1511,16 @@ function bindBoardEvents() {
     drawBoardCanvas();
     scheduleBoardPreview(140);
   });
-  window.addEventListener('mouseup', () => {
+  window.addEventListener('pointerup', () => {
     if (board.dragMode === 'lasso') { board.dragMode = null; boardLassoEnd(); return; }
+    if (board.dragMode === 'rect') { board.dragMode = null; boardRectEnd(); return; }
     if (board.drawing) { board.drawing = false; scheduleBoardPreview(0); }
   });
-  cv.addEventListener('mouseleave', () => { if (board.drawing) scheduleBoardPreview(); });
+  cv.addEventListener('pointerleave', () => { if (board.drawing) scheduleBoardPreview(); });
 
   $('b-tool').addEventListener('change', e => {
     board.tool = e.target.value;
-    cv.style.cursor = (board.tool === 'lasso' || board.tool === 'lasso-erase') ? 'crosshair' : 'crosshair';
+    cv.style.cursor = 'crosshair';
   });
   $('b-brush').addEventListener('input', e => { $('b-brush-label').textContent = e.target.value; });
   $('b-clear-mask').addEventListener('click', () => {
@@ -1480,6 +1541,13 @@ function bindBoardEvents() {
 
   ['b-fin-w','b-fin-h','b-bead','b-bw','b-bh'].forEach(id => $(id).addEventListener('input', scheduleBoardPreview));
   $('b-fit').addEventListener('change', scheduleBoardPreview);
+  $('b-pack').addEventListener('change', () => {
+    // 拼块省板只影响最终图纸，开关一变就让已生成的图纸过期
+    if (board.pages.length) {
+      board.pages = []; board.genSig = null;
+      $('board-result-section').hidden = true;
+    }
+  });
   const bSigned = (id, lab) => $(id).addEventListener('input', e => {
     const v = parseFloat(e.target.value); const r = Math.round(v * 100);
     board[id.replace('b-','')] = v;
@@ -1501,7 +1569,8 @@ function bindBoardEvents() {
   $('b-generate').addEventListener('click', () => {
     try {
       boardGenerate();
-      const tip = board.mergedFrom > board.mergedTo ? `（已把 ${board.mergedFrom} 板合并为 ${board.mergedTo} 板）` : '';
+      const tip = board.mergedFrom > board.mergedTo
+        ? `（${board.mergedFrom} 板 → ${board.mergedTo} 板${board.packUsed ? ' · 拼块省板' : ''}）` : '';
       showDebug('分板图纸已生成 · 共 ' + board.pages.length + ' 页' + tip);
       setTimeout(() => showDebug(''), 2500);
     }
@@ -1511,6 +1580,7 @@ function bindBoardEvents() {
     if (!board.srcCanvas) return;
     board.maskCtx.clearRect(0, 0, board.imgW, board.imgH);
     board.hasMask = false;
+    boardInit();   // 顺手把画面调整滑块（亮度/饱和/对比/锐利/主色）也归零
     drawBoardCanvas(); scheduleBoardPreview();
   });
   $('b-download').addEventListener('click', () => {
@@ -1550,7 +1620,8 @@ function renderPaletteChips() {
   loadPaletteForSearch(id).then(() => {
     const wrap = $('palette-chips');
     wrap.innerHTML = '';
-    PALETTE.forEach(c => {
+    // 用搜索自己选的那套色卡，别用主色卡的全局 PALETTE（主卡 291 + 搜索切 40 时会渲染 291 个色块）
+    (searchPalette.length ? searchPalette : PALETTE).forEach(c => {
       const b = document.createElement('span');
       b.className = 'chip';
       b.textContent = c.id;
@@ -1697,10 +1768,11 @@ const board = {
   srcCanvas: null, imgW: 0, imgH: 0, scale: 1, offX: 0, offY: 0, dispW: 0, dispH: 0,
   mask: null, maskCtx: null, dispCtx: null,
   hasMask: false, drawing: false, dragMode: null, tool: 'brush',
-  lasso: false, lassoPts: [],
+  lasso: false, lassoPts: [], rectOn: false, rectPts: [],
   brightness: 0, saturation: 0, contrast: 0, sharpness: 0, priority: 0,
-  previewTimer: null, previewToken: 0,
-  versions: [], selectedIdx: 0, pages: [], pageIdx: 0, workId: ''
+  previewTimer: null, previewToken: 0, previewDirty: false,
+  versions: [], selectedIdx: 0, pages: [], pageIdx: 0, workId: '',
+  previewRects: [], genSig: null
 };
 
 const BOARD_STYLES = [
@@ -1713,12 +1785,17 @@ const BOARD_STYLES = [
 function boardMetrics() {
   const finW = Math.max(0, parseFloat($('b-fin-w').value) || 0);
   const finH = Math.max(0, parseFloat($('b-fin-h').value) || 0);
-  const bead = Math.max(0.1, parseFloat($('b-bead').value) || 5);
+  // 豆径给个现实下限（1mm），否则 0.1mm + 大成品尺寸会算出几十万格把页面卡死
+  const bead = Math.max(1, parseFloat($('b-bead').value) || 5);
   const bw = Math.max(1, parseInt($('b-bw').value) || 29);
   const bh = Math.max(1, parseInt($('b-bh').value) || 29);
-  const cols = Math.max(1, Math.round(finW / bead));
-  const rows = Math.max(1, Math.round(finH / bead));
-  return { finW, finH, bead, bw, bh, cols, rows, total: cols * rows };
+  // 格子数上限：超过 400×400 的拼豆图纸没有任何实际意义，截断免得排板/搜索把主线程卡死
+  const MAX_GRID = 400;
+  const wantCols = Math.max(1, Math.round(finW / bead));
+  const wantRows = Math.max(1, Math.round(finH / bead));
+  const cols = Math.min(MAX_GRID, wantCols);
+  const rows = Math.min(MAX_GRID, wantRows);
+  return { finW, finH, bead, bw, bh, cols, rows, total: cols * rows, clamped: cols !== wantCols || rows !== wantRows };
 }
 
 function initBoard(srcCanvas) {
@@ -1797,13 +1874,45 @@ function boardLassoEnd() {
   scheduleBoardPreview();
 }
 
+// ---- 矩形选区 ----
+function boardRectStart(x, y) { board.rectOn = true; board.rectPts = [{ x, y }, { x, y }]; }
+function boardRectMove(x, y) { if (board.rectOn) board.rectPts[1] = { x, y }; }
+// 把矩形画进给定 ctx（坐标是画面坐标），保留/剔除由 erase 决定
+function boardRectPath(ctx, pts, erase) {
+  const a = pts[0], b = pts[1];
+  const x1 = (a.x - board.offX) / board.scale, y1 = (a.y - board.offY) / board.scale;
+  const x2 = (b.x - board.offX) / board.scale, y2 = (b.y - board.offY) / board.scale;
+  const rx = Math.round(Math.min(x1, x2)), ry = Math.round(Math.min(y1, y2));
+  const rw = Math.round(Math.abs(x2 - x1)), rh = Math.round(Math.abs(y2 - y1));
+  if (rw < 1 || rh < 1) return false;
+  ctx.save();
+  ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(rx, ry, rw, rh);
+  ctx.restore();
+  return true;
+}
+function boardRectEnd() {
+  board.rectOn = false;
+  const pts = board.rectPts; board.rectPts = [];
+  if (pts.length < 2) return;
+  const done = boardRectPath(board.maskCtx, pts, board.tool === 'rect-erase');
+  if (!done) { drawBoardCanvas(); return; }
+  if (board.tool === 'rect') board.hasMask = true;
+  drawBoardCanvas();
+  scheduleBoardPreview();
+}
+
 // 预览用的遮罩：正在拖的套索还没落到 mask 上，先临时合进去，拖动时预览才是活的
 function boardPreviewMask() {
-  if (!board.lasso || board.lassoPts.length < 3) return board.mask;
+  const pendLasso = board.lasso && board.lassoPts.length >= 3;
+  const pendRect = board.rectOn && board.rectPts.length === 2;
+  if (!pendLasso && !pendRect) return board.mask;
   const m = makeCanvas(board.imgW, board.imgH);
   const ctx = m.getContext('2d');
   ctx.drawImage(board.mask, 0, 0);
-  boardLassoPath(ctx, board.lassoPts, board.tool === 'lasso-erase');
+  if (pendLasso) boardLassoPath(ctx, board.lassoPts, board.tool === 'lasso-erase');
+  if (pendRect) boardRectPath(ctx, board.rectPts, board.tool === 'rect-erase');
   return m;
 }
 
@@ -1835,6 +1944,14 @@ function drawBoardCanvas() {
     ctx.stroke();
     ctx.restore();
   }
+  if (board.rectOn && board.rectPts.length === 2) {
+    const a = board.rectPts[0], b = board.rectPts[1];
+    ctx.save();
+    ctx.strokeStyle = '#4A7BC8'; ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    ctx.restore();
+  }
 }
 
 function boardWorkCanvas() {
@@ -1847,7 +1964,7 @@ function boardWorkCanvas() {
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(board.srcCanvas, 0, 0, w, h);
-  if (board.hasMask || board.lasso) {
+  if (board.hasMask || board.lasso || board.rectOn) {
     ctx.globalCompositeOperation = 'destination-in';
     ctx.drawImage(boardPreviewMask(), 0, 0, w, h);
     ctx.globalCompositeOperation = 'source-over';
@@ -1905,7 +2022,7 @@ function boardFitCanvas(work, m) {
 
 function boardQuantize(raw, work) {
   let active = null;
-  if (board.priority > 0) active = buildActivePalette(work, Math.max(1, Math.round(40 - 34 * board.priority)));
+  if (board.priority > 0) active = buildActivePalette(work, priorityColorCount(board.priority));
   return raw.map(row => row.map(rgb => {
     if (!rgb) return null;
     if (active) {
@@ -2050,93 +2167,494 @@ function boardFilledMatrix(quant) {
   return quant.map(row => row.map(c => c ? 1 : 0));
 }
 
-// 少板搜索：用模拟退火把 k 块 bw×bh 的板摆到「互不重叠 + 完整覆盖」的状态。
-// 允许板伸出网格边界（画外视为空白格），和 boardPack 的约束一致。
-function boardCompactSearch(filled, cols, rows, bw, bh, k, seed, deadline, iters) {
-  // 板可以平移、也可以旋转（bw×bh 与 bh×bw 两种朝向，正方形时旋转无意义所以不试）。
-  // 板还能伸出网格；重叠和覆盖只看网格内的格子（画外没有豆子，不算冲突），与 boardTilesOk 一致。
-  const canRotate = bw !== bh;
-  const n = cols * rows;
-  const fx = [], fy = [];
-  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (filled[y][x]) { fx.push(x); fy.push(y); }
-  if (!fx.length) return null;
-  const rnd = mulberry32(seed);
-  const cnt = new Uint16Array(n);
-  let unc = fx.length, ov = 0;
-  const boards = [];
-  for (let i = 0; i < k; i++) {
-    const p = Math.floor(rnd() * fx.length);
-    const w = bw, h = bh;
-    boards.push({
-      x: Math.max(-(w - 1), Math.min(cols - 1, fx[p] - Math.floor(rnd() * w))),
-      y: Math.max(-(h - 1), Math.min(rows - 1, fy[p] - Math.floor(rnd() * h))),
-      w, h,
-    });
+// 少板搜索（生成图纸时用，预览不走这里）。
+// 目标：用最少的 bw×bh 矩形（可平移、可 90° 旋转、允许伸出画面）把有内容的格子盖满，
+// 板与板在平面上一律不许重叠（画外也不许），和 boardTilesOk 的约束一致。
+// 两步走：① 确定性回溯，锚定「最上最左的未盖珠子」，逐块试尽所有合法摆位；
+//        ② 模拟退火，在还剩的预算里继续把 k 往下压。确定性那步擅长把小 k 证明掉／直接命中，
+//        退火擅长在中等规模里快速找一个可行解，两者互补。
+function boardCompactSpace(filled, cols, rows, bw, bh) {
+  // 板最多只能伸出 (bw-1)/(bh-1) 格，所以给内容包围盒四周补这么多空白格，
+  // 之后所有摆位都落在这个补白网格里，重叠判定才能既简单又严格（画外也不叠）。
+  let total = 0, minX = cols, minY = rows, maxX = -1, maxY = -1;
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (filled[y][x]) {
+    total++; if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
   }
-  const clampB = b => {
-    b.x = Math.max(-(b.w - 1), Math.min(cols - 1, b.x));
-    b.y = Math.max(-(b.h - 1), Math.min(rows - 1, b.y));
-    return b;
-  };
-  const apply = (b, d) => {
-    const x0 = Math.max(0, b.x), y0 = Math.max(0, b.y);
-    const x1 = Math.min(cols, b.x + b.w), y1 = Math.min(rows, b.y + b.h);
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      const i = y * cols + x, before = cnt[i];
-      if (d > 0) { cnt[i] = before + 1; if (before === 0) { if (filled[y][x]) unc--; } else ov++; }
-      else { cnt[i] = before - 1; if (before === 1) { if (filled[y][x]) unc++; } else ov--; }
+  if (!total) return { total: 0 };
+  const pad = Math.max(bw, bh) - 1;
+  const W = (maxX - minX + 1) + 2 * pad, H = (maxY - minY + 1) + 2 * pad;
+  const ox = minX - pad, oy = minY - pad, N = W * H;
+  const F = new Uint8Array(N); const beads = [];
+  for (let y = minY; y <= maxY; y++) for (let x = minX; x <= maxX; x++) if (filled[y][x]) {
+    const i = (y - oy) * W + (x - ox); F[i] = 1; beads.push(i);
+  }
+  return { total, minX, minY, maxX, maxY, pad, W, H, ox, oy, N, F, beads };
+}
+
+// 三个严格下界，用来判断「已经到最少」或提前剪枝
+function boardCompactLowerBound(sp, bw, bh) {
+  const W = sp.W, H = sp.H, beads = sp.beads, total = sp.total;
+  const span = Math.max(bw, bh);
+  let lb = Math.ceil(total / (bw * bh));
+  const hasR = new Uint8Array(H), hasC = new Uint8Array(W);
+  for (const i of beads) { hasR[(i / W) | 0] = 1; hasC[i % W] = 1; }
+  let n = 0, i = 0;
+  while (i < H) { if (!hasR[i]) { i++; continue; } const s = i; let j = i; while (j < H && j <= s + span - 1) j++; n++; i = j; }
+  if (n > lb) lb = n;
+  n = 0; i = 0;
+  while (i < W) { if (!hasC[i]) { i++; continue; } const s = i; let j = i; while (j < W && j <= s + span - 1) j++; n++; i = j; }
+  if (n > lb) lb = n;
+  // 独立集下界：两两不可能被同一块板罩住的珠子集合
+  const ori = bw === bh ? [[bw, bh]] : [[bw, bh], [bh, bw]];
+  const blk = new Uint8Array(W * H); let c = 0;
+  for (const i of beads) {
+    if (blk[i]) continue; c++;
+    const cx = i % W, cy = (i / W) | 0;
+    for (const o of ori) for (let y = Math.max(0, cy - o[1] + 1); y <= Math.min(H - 1, cy + o[1] - 1); y++)
+      for (let x = Math.max(0, cx - o[0] + 1); x <= Math.min(W - 1, cx + o[0] - 1); x++) blk[y * W + x] = 1;
+  }
+  if (c > lb) lb = c;
+  return lb;
+}
+
+// 确定性回溯：要放 k 块板。锚点取「最上最左的未盖珠子」，任何方案里必然有一块板盖住它，
+// 于是只枚举盖住它的摆位（含旋转），按新盖住的珠子数从多到少试。板顶不必与锚点同高——
+// 只要上面那些行是空的，板可以往上伸（boardCompactSpace 已把补白算好，不会越界）。
+function boardCompactDfs(sp, bw, bh, k, deadline) {
+  const W = sp.W, H = sp.H, beads = sp.beads, total = sp.total, ox = sp.ox, oy = sp.oy;
+  const ori = bw === bh ? [[bw, bh]] : [[bw, bh], [bh, bw]];
+  const span = Math.max(bw, bh);
+  const occ = new Uint8Array(W * H), open = new Uint8Array(W * H);
+  for (const i of beads) open[i] = 1;
+  const rowOpen = new Int32Array(H), colOpen = new Int32Array(W);
+  for (const i of beads) { rowOpen[(i / W) | 0]++; colOpen[i % W]++; }
+  const S = W + 1, Pocc = new Int32Array(S * (H + 1)), Popen = new Int32Array(S * (H + 1));
+  const chosen = [], cleared = [];
+  let remaining = total, nodes = 0, timedOut = false, answer = null;
+  const rs = (P, a) => P[a[3] * S + a[2]] - P[a[1] * S + a[2]] - P[a[3] * S + a[0]] + P[a[1] * S + a[0]];
+  function rebuild() {
+    for (let x = 0; x <= W; x++) { Pocc[x] = 0; Popen[x] = 0; }
+    for (let y = 0; y < H; y++) {
+      let ro = 0, rp = 0; const cur = (y + 1) * S, prev = y * S, base = y * W;
+      Pocc[cur] = 0; Popen[cur] = 0;
+      for (let x = 0; x < W; x++) { const i = base + x; ro += occ[i]; rp += open[i];
+        Pocc[cur + x + 1] = Pocc[prev + x + 1] + ro; Popen[cur + x + 1] = Popen[prev + x + 1] + rp; }
     }
+  }
+  function bandRow() { let n = 0, i = 0; while (i < H) { if (!rowOpen[i]) { i++; continue; } const s = i; let j = i; while (j < H && j <= s + span - 1) j++; n++; i = j; } return n; }
+  function bandCol() { let n = 0, i = 0; while (i < W) { if (!colOpen[i]) { i++; continue; } const s = i; let j = i; while (j < W && j <= s + span - 1) j++; n++; i = j; } return n; }
+  function rec(rem) {
+    if (answer) return true;
+    if ((++nodes & 31) === 0 && Date.now() > deadline) { timedOut = true; return true; }
+    if (remaining === 0) { answer = chosen.map(c => ({ x: c[0] + ox, y: c[1] + oy, w: c[2], h: c[3] })); return true; }
+    if (rem === 0) return false;
+    if (remaining > rem * bw * bh) return false;
+    if (bandRow() > rem || bandCol() > rem) return false;
+    let ai = -1;
+    for (let q = 0; q < beads.length; q++) if (open[beads[q]]) { ai = beads[q]; break; }
+    if (ai < 0) return false;
+    const ax = ai % W, ay = (ai / W) | 0;
+    rebuild();
+    const cands = [];
+    for (const o of ori) {
+      const w = o[0], h = o[1];
+      for (let ty = ay - h + 1; ty <= ay; ty++) {
+        if (ty < 0 || ty + h > H) continue;
+        for (let tx = ax - w + 1; tx <= ax; tx++) {
+          if (tx < 0 || tx + w > W) continue;
+          const a = [tx, ty, tx + w, ty + h];
+          if (rs(Pocc, a) !== 0) continue;
+          const g = rs(Popen, a);
+          if (g <= 0) continue;
+          if (remaining - g > (rem - 1) * bw * bh) continue;
+          cands.push([tx, ty, w, h, g]);
+        }
+      }
+    }
+    if (!cands.length) return false;
+    cands.sort((p, q) => q[4] - p[4]);
+    for (const c of cands) {
+      const cnt = cleared.length;
+      for (let y = c[1]; y < c[1] + c[3]; y++) for (let x = c[0]; x < c[0] + c[2]; x++) {
+        const i = y * W + x; occ[i] = 1;
+        if (open[i]) { open[i] = 0; remaining--; rowOpen[y]--; colOpen[x]--; cleared.push(i); }
+      }
+      chosen.push(c);
+      if (rec(rem - 1)) return true;
+      chosen.pop();
+      while (cleared.length > cnt) { const i = cleared.pop(); open[i] = 1; remaining++; rowOpen[(i / W) | 0]++; colOpen[i % W]++; }
+      for (let y = c[1]; y < c[1] + c[3]; y++) for (let x = c[0]; x < c[0] + c[2]; x++) occ[y * W + x] = 0;
+      if (timedOut) return true;
+    }
+    return false;
+  }
+  rec(k);
+  return { boards: answer, timedOut, nodes };
+}
+
+// 模拟退火：在补白网格里摆 k 块板，能量 = 未盖珠子×100000 + 重叠×1000 + k。
+// 重叠按整块板的格子算（含空白格、含画外补白），所以出来的解天然严格不叠。
+function boardCompactSa(sp, bw, bh, k, seed, deadline, iters) {
+  const W = sp.W, H = sp.H, beads = sp.beads, total = sp.total, ox = sp.ox, oy = sp.oy;
+  const ori = bw === bh ? [[bw, bh]] : [[bw, bh], [bh, bw]];
+  const rnd = mulberry32(seed);
+  const cnt = new Uint16Array(W * H);
+  let unc = total, ov = 0;
+  const bs = [];
+  for (let i = 0; i < k; i++) {
+    const bi = beads[Math.floor(rnd() * beads.length)];
+    const bx = bi % W, by = (bi / W) | 0;
+    const o = ori[Math.floor(rnd() * ori.length)], w = o[0], h = o[1];
+    const x = Math.max(0, Math.min(W - w, bx - Math.floor(rnd() * w)));
+    const y = Math.max(0, Math.min(H - h, by - Math.floor(rnd() * h)));
+    bs.push({ x, y, w, h });
+  }
+  const apply = (b, d) => {
+    for (let y = b.y; y < b.y + b.h; y++) { const base = y * W;
+      for (let x = b.x; x < b.x + b.w; x++) { const i = base + x, before = cnt[i];
+        if (d > 0) { cnt[i] = before + 1; if (before === 0) { if (sp.F[i]) unc--; } else ov++; }
+        else { cnt[i] = before - 1; if (before === 1) { if (sp.F[i]) unc++; } else ov--; } } }
   };
-  for (const b of boards) apply(b, 1);
+  for (const b of bs) apply(b, 1);
   const score = () => unc * 100000 + ov * 1000 + k;
   let cur = score();
   for (let it = 0; it < iters; it++) {
     if (unc === 0 && ov === 0) break;
     if ((it & 1023) === 0 && Date.now() > deadline) break;
     const t = 1 - it / iters;
-    const j = Math.floor(rnd() * k), old = boards[j];
+    const j = Math.floor(rnd() * k), old = bs[j];
     apply(old, -1);
     let nx = old.x, ny = old.y, nw = old.w, nh = old.h, r = rnd();
-    if (canRotate && r < 0.12) { nw = old.h; nh = old.w; }          // 旋转 90 度
-    else if (r < 0.62) nx += rnd() < 0.5 ? -1 : 1;                   // 平移
-    else if (r < 0.85) ny += rnd() < 0.5 ? -1 : 1;
-    else { nx += Math.round((rnd() - 0.5) * 10); ny += Math.round((rnd() - 0.5) * 10); }
-    boards[j] = clampB({ x: nx, y: ny, w: nw, h: nh }); apply(boards[j], 1);
+    if (bw !== bh && r < 0.15) { nw = old.h; nh = old.w; }          // 旋转 90°
+    else if (r < 0.65) nx += rnd() < 0.5 ? -1 : 1;                    // 平移
+    else if (r < 0.9) ny += rnd() < 0.5 ? -1 : 1;
+    else { nx += Math.round((rnd() - 0.5) * 8); ny += Math.round((rnd() - 0.5) * 8); }
+    nx = Math.max(0, Math.min(W - nw, nx)); ny = Math.max(0, Math.min(H - nh, ny));
+    bs[j] = { x: nx, y: ny, w: nw, h: nh }; apply(bs[j], 1);
     const nxt = score();
     if (nxt <= cur || rnd() < Math.exp((cur - nxt) / (20000 * t + 10))) cur = nxt;
-    else { apply(boards[j], -1); boards[j] = old; apply(old, 1); cur = score(); }
+    else { apply(bs[j], -1); bs[j] = old; apply(old, 1); cur = score(); }
   }
-  return (unc === 0 && ov === 0) ? boards.map(b => ({ x: b.x, y: b.y, w: b.w, h: b.h })) : null;
+  return (unc === 0 && ov === 0) ? bs.map(b => ({ x: b.x + ox, y: b.y + oy, w: b.w, h: b.h })) : null;
 }
 
-// 生成图纸前把边角上没拼满的板尽量并掉：板数从当前值减一起试，成功才继续减，失败即停。
-// 只在点「生成」时调用，预览渲染不走这里，所以预览图不受影响。
+// 生成图纸前把边角上没拼满的板尽量并掉。只改这次生成用的排板，预览（sel.boards）不动。
 function boardCompact(filled, cols, rows, bw, bh, boards, budgetMs) {
   const out = boards.map(b => ({ x: b.x, y: b.y, w: b.w, h: b.h }));
   if (out.length <= 1) return out;
-  let cells = 0;
-  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (filled[y][x]) cells++;
-  if (!cells) return out;
-  const minBoards = Math.ceil(cells / (Math.max(1, bw) * Math.max(1, bh)));
-  const deadline = Date.now() + (budgetMs || 600);
-  let best = out;
-  for (let k = out.length - 1; k >= minBoards; k--) {
+  const t0 = Date.now();
+  const budget = Math.max(60, budgetMs || 450);
+  const deadline = t0 + budget;
+  const sp = boardCompactSpace(filled, cols, rows, bw, bh);
+  if (!sp.total) return out;
+  // 极端参数（单板极小 → 板数成千上万，或补白后工作区过大）不适合搜索，保持原排板
+  if (out.length > 120 || sp.N > 4000000) return out;
+  const lb = boardCompactLowerBound(sp, bw, bh);
+  let best = out, k = best.length - 1, seed = 12345;
+  while (k >= lb && Date.now() < deadline) {
     let found = null;
-    // 同一个 k 的几次重启平分剩余时间，别让第一次把预算吃光
-    for (let attempt = 0; attempt < 3 && !found; attempt++) {
+    // ① 确定性回溯，先拿一小段时间试 k
+    const slice = Math.min(90, Math.max(20, Math.round((deadline - Date.now()) * 0.35)));
+    const r1 = boardCompactDfs(sp, bw, bh, k, Date.now() + slice);
+    if (r1.boards) found = r1.boards;
+    // ② 剩下的时间交给退火，分几次重启，别让一次跑飞吃光
+    while (!found && Date.now() < deadline) {
       const left = deadline - Date.now();
-      if (left <= 0) break;
-      const r = boardCompactSearch(filled, cols, rows, bw, bh, k, 12345 + attempt * 999, Date.now() + Math.ceil(left / (3 - attempt)), 300000);
-      if (r && boardTilesOk(r, filled, cols, rows)) found = r;
+      const sliceMs = Math.min(160, Math.max(30, Math.round(left * 0.6)));
+      const r2 = boardCompactSa(sp, bw, bh, k, seed++, Date.now() + sliceMs, 400000);
+      if (r2) found = r2;
+      if (Date.now() + 30 >= deadline) break;
     }
     if (!found) break;
-    best = found;
-    if (Date.now() >= deadline) break;
+    best = found; k = best.length - 1;
   }
-  if (best === out) return out;
-  best.sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2) || (a.x + a.w / 2) - (b.x + b.w / 2));
+  if (best !== out) best.sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2) || (a.x + a.w / 2) - (b.x + b.w / 2));
   return boardTilesOk(best, filled, cols, rows) ? best : out;
 }
+
+// ---------- 拼块省板（生成图纸时可选，预览不走这里） ----------
+// 目标：把每块板上的内容拆成「刚性拼块」（4 邻域连通块，裁到自身包围盒），
+// 允许平移和 90° 的整数倍旋转（不翻转），重新装进尽量少的 bw×bh 实体板。
+// 拼块不拆散内部相对位置，所以照新图纸拼出来还是原图。
+function boardPieceRot(p, rot, x, y) {
+  if (rot === 1) return [p.h - 1 - y, x];
+  if (rot === 2) return [p.w - 1 - x, p.h - 1 - y];
+  if (rot === 3) return [y, p.w - 1 - x];
+  return [x, y];
+}
+function boardRowLabel(i) {
+  let s = ''; i++;
+  while (i > 0) { i--; s = String.fromCharCode(65 + (i % 26)) + s; i = Math.floor(i / 26); }
+  return s;
+}
+
+function boardPieceList(quant, m, boards, maxPieces, bw, bh) {
+  const comps = [];
+  const seen = new Uint8Array(m.cols * m.rows);
+  for (let bi = 0; bi < boards.length; bi++) {
+    const bd = boards[bi];
+    const x0 = Math.max(0, bd.x), y0 = Math.max(0, bd.y);
+    const x1 = Math.min(m.cols, bd.x + bd.w), y1 = Math.min(m.rows, bd.y + bd.h);
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const k = y * m.cols + x;
+      if (seen[k] || !quant[y][x]) continue;
+      const stack = [k]; seen[k] = 1;
+      const ids = [];
+      while (stack.length) {
+        const q = stack.pop(); ids.push(q);
+        const qx = q % m.cols, qy = (q / m.cols) | 0;
+        if (qx + 1 < x1) { const nk = q + 1; if (!seen[nk] && quant[qy][qx + 1]) { seen[nk] = 1; stack.push(nk); } }
+        if (qx - 1 >= x0) { const nk = q - 1; if (!seen[nk] && quant[qy][qx - 1]) { seen[nk] = 1; stack.push(nk); } }
+        if (qy + 1 < y1) { const nk = q + m.cols; if (!seen[nk] && quant[qy + 1][qx]) { seen[nk] = 1; stack.push(nk); } }
+        if (qy - 1 >= y0) { const nk = q - m.cols; if (!seen[nk] && quant[qy - 1][qx]) { seen[nk] = 1; stack.push(nk); } }
+      }
+      let minX = Infinity, minY = Infinity, maxX = -1, maxY = -1;
+      for (const q of ids) {
+        const qx = q % m.cols, qy = (q / m.cols) | 0;
+        if (qx < minX) minX = qx; if (qx > maxX) maxX = qx;
+        if (qy < minY) minY = qy; if (qy > maxY) maxY = qy;
+      }
+      const cells = ids.map(q => {
+        const qx = q % m.cols, qy = (q / m.cols) | 0;
+        return { x: qx - minX, y: qy - minY, c: quant[qy][qx] };
+      });
+      comps.push({ board: bi, ox: minX, oy: minY, w: maxX - minX + 1, h: maxY - minY + 1, count: ids.length, cells });
+    }
+  }
+  const cap = maxPieces || 240;
+  if (comps.length <= cap) return comps;
+  // 碎片太多（比如满屏零散杂点）时按方形瓦片并块，压到上限内；并块后仍是刚性块，只是粒度更粗
+  const maxT = Math.min(bw || m.bw || 1, bh || m.bh || 1);
+  for (let t = 2; t <= maxT; t = Math.max(t + 1, Math.ceil(t * 1.4))) {
+    const groups = [];
+    for (let bi = 0; bi < boards.length; bi++) {
+      const bd = boards[bi];
+      const x0 = Math.max(0, bd.x), y0 = Math.max(0, bd.y);
+      const x1 = Math.min(m.cols, bd.x + bd.w), y1 = Math.min(m.rows, bd.y + bd.h);
+      for (let ty = y0; ty < y1; ty += t) for (let tx = x0; tx < x1; tx += t) {
+        let minX = Infinity, minY = Infinity, maxX = -1, maxY = -1, cnt = 0;
+        const raw = [];
+        for (let y = ty; y < Math.min(y1, ty + t); y++) for (let x = tx; x < Math.min(x1, tx + t); x++) {
+          if (!quant[y][x]) continue;
+          raw.push([x, y, quant[y][x]]); cnt++;
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+        if (!cnt) continue;
+        groups.push({
+          board: bi, ox: minX, oy: minY, w: maxX - minX + 1, h: maxY - minY + 1, count: cnt,
+          cells: raw.map(r => ({ x: r[0] - minX, y: r[1] - minY, c: r[2] })),
+        });
+      }
+    }
+    if (groups.length <= cap) return groups;
+  }
+  return null;
+}
+
+// 装箱：位掩码碰撞 + 多轮随机顺序的贪心（优先靠左上角）；每轮都用剩余时间兜底。
+// 返回 { pieces, bins:[{cells,items}], from, to }，没省到板返回 null。
+function boardPiecePack(quant, m, boards, bw, bh, budgetMs) {
+  const t0 = Date.now();
+  const deadline = t0 + Math.max(60, budgetMs || 300);
+  const pieces = boardPieceList(quant, m, boards, 240, bw, bh);
+  if (!pieces || pieces.length < 2) return null;
+  const WN = (bw + 31) >> 5;
+  const rnd = mulberry32((0x9E3779B9 ^ pieces.length ^ (bw << 8) ^ bh) >>> 0);
+  const newRows = () => new Uint32Array(bh * WN);
+  for (const p of pieces) {
+    const oris = [];
+    for (let rot = 0; rot < 4; rot++) {
+      const w = (rot & 1) ? p.h : p.w, h = (rot & 1) ? p.w : p.h;
+      if (w > bw || h > bh) continue;
+      const rows = new Uint32Array(h * WN);
+      for (const c of p.cells) {
+        const r = boardPieceRot(p, rot, c.x, c.y);
+        rows[r[1] * WN + (r[0] >> 5)] |= 1 << (r[0] & 31);
+      }
+      let dup = false;
+      for (const o of oris) {
+        if (o.w !== w || o.h !== h || o.rows.length !== rows.length) continue;
+        let same = true;
+        for (let i = 0; i < rows.length; i++) if (o.rows[i] !== rows[i]) { same = false; break; }
+        if (same) { dup = true; break; }
+      }
+      if (dup) continue;
+      const sh = new Array(bw - w + 1);
+      for (let x = 0; x <= bw - w; x++) {
+        const ms = new Uint32Array(h * WN), ws = x >> 5, bs = x & 31;
+        for (let r = 0; r < h; r++) for (let k = 0; k < WN; k++) {
+          const v = rows[r * WN + k]; if (!v) continue;
+          const t = k + ws;
+          if (t < WN) ms[r * WN + t] |= (v << bs) >>> 0;
+          if (bs && t + 1 < WN) ms[r * WN + t + 1] |= v >>> (32 - bs);
+        }
+        sh[x] = ms;
+      }
+      oris.push({ rot, w, h, rows, sh });
+    }
+    if (!oris.length) return null;
+    p.o = oris;
+  }
+  const fits = (binRows, o, x, y) => {
+    const sh = o.sh[x];
+    for (let r = 0; r < o.h; r++) {
+      const bo = (y + r) * WN, so = r * WN;
+      for (let k = 0; k < WN; k++) if (binRows[bo + k] & sh[so + k]) return false;
+    }
+    return true;
+  };
+  const stamp = (binRows, o, x, y) => {
+    const sh = o.sh[x];
+    for (let r = 0; r < o.h; r++) {
+      const bo = (y + r) * WN, so = r * WN;
+      for (let k = 0; k < WN; k++) binRows[bo + k] |= sh[so + k];
+    }
+  };
+  // 在一张板里找最靠左上（y 优先，其次 x）的空位；每行命中第一个就停
+  const findSpot = (binRows, p, jitter) => {
+    let best = null, bestScore = Infinity;
+    for (let oi = 0; oi < p.o.length; oi++) {
+      const o = p.o[oi];
+      const maxX = bw - o.w, maxY = bh - o.h;
+      for (let y = 0; y <= maxY; y++) {
+        const base = y * (bw + 1);
+        if (base >= bestScore) break;
+        for (let x = 0; x <= maxX; x++) {
+          if (!fits(binRows, o, x, y)) continue;
+          const sc = base + x + (jitter ? rnd() * jitter : 0);
+          if (sc < bestScore) { bestScore = sc; best = { oi, x, y }; }
+          break;
+        }
+      }
+    }
+    return best;
+  };
+  // 按给定顺序装一遍；maxBins 有值时不允许开新板（失败返回 null）
+  const packOrder = (order, jitter, maxBins) => {
+    const bins = [];
+    const at = new Array(pieces.length).fill(null);
+    for (const pi of order) {
+      const p = pieces[pi];
+      let bb = -1, bs = null, bscore = Infinity;
+      for (let b = 0; b < bins.length; b++) {
+        const s = findSpot(bins[b], p, jitter);
+        if (!s) continue;
+        const sc = s.y * (bw + 1) + s.x + b * 0.5;
+        if (sc < bscore) { bscore = sc; bb = b; bs = s; }
+      }
+      if (bb >= 0) {
+        stamp(bins[bb], p.o[bs.oi], bs.x, bs.y);
+        at[pi] = { bin: bb, oi: bs.oi, x: bs.x, y: bs.y };
+      } else {
+        if (maxBins && bins.length >= maxBins) return null;
+        let oi = 0;
+        for (let j = 1; j < p.o.length; j++)
+          if (p.o[j].h < p.o[oi].h || (p.o[j].h === p.o[oi].h && p.o[j].w < p.o[oi].w)) oi = j;
+        const rows = newRows();
+        stamp(rows, p.o[oi], 0, 0);
+        bins.push(rows);
+        at[pi] = { bin: bins.length - 1, oi, x: 0, y: 0 };
+      }
+    }
+    return { bins: bins.length, at };
+  };
+  const area = p => p.w * p.h;
+  const bySize = pieces.map((_, i) => i).sort((a, b) => pieces[b].count - pieces[a].count || area(pieces[b]) - area(pieces[a]));
+  const lb = Math.ceil(pieces.reduce((s, p) => s + p.count, 0) / (bw * bh));
+  let best = null;
+  const randOrder = () => {
+    const ks = new Map();
+    for (let i = 0; i < pieces.length; i++) ks.set(i, -pieces[i].count * (0.55 + rnd()) + rnd() * 0.3);
+    return pieces.map((_, i) => i).sort((a, b) => ks.get(a) - ks.get(b));
+  };
+  // ① 基础贪心 + 随机顺序，反复尝试
+  for (let t = 0; t < 60 && Date.now() < deadline; t++) {
+    const r = packOrder(t === 0 ? bySize : randOrder(), t === 0 ? 0 : 1 + rnd() * 8, 0);
+    if (r && (!best || r.bins < best.bins)) best = r;
+    if (best && best.bins <= lb) break;
+  }
+  if (!best) return null;
+  // ② 直接压 k = best-1 块板反复试
+  while (best.bins > lb && Date.now() < deadline) {
+    const k = best.bins - 1;
+    let got = null;
+    for (let t = 0; t < 30 && Date.now() < deadline; t++) {
+      const r = packOrder(t === 0 ? bySize : randOrder(), t === 0 ? 0 : 1 + rnd() * 8, k);
+      if (r) { got = r; break; }
+    }
+    if (!got) break;
+    best = got;
+  }
+  // ③ 抽掉最空的板，把它的块贪心塞回其它板（多试几种顺序）
+  while (best.bins > lb && Date.now() < deadline) {
+    const used = new Array(best.bins).fill(0);
+    for (let pi = 0; pi < pieces.length; pi++) used[best.at[pi].bin] += pieces[pi].count;
+    const order = used.map((u, i) => i).sort((a, b) => used[a] - used[b]);
+    let improved = false;
+    for (const victim of order) {
+      if (Date.now() >= deadline) break;
+      const evicted = [];
+      const bins2 = [];
+      const remap = new Array(best.bins).fill(-1);
+      for (let b = 0; b < best.bins; b++) if (b !== victim) { remap[b] = bins2.length; bins2.push(newRows()); }
+      const at2 = new Array(pieces.length);
+      for (let pi = 0; pi < pieces.length; pi++) {
+        const a = best.at[pi];
+        if (a.bin === victim) { evicted.push(pi); continue; }
+        const o = pieces[pi].o[a.oi];
+        stamp(bins2[remap[a.bin]], o, a.x, a.y);
+        at2[pi] = { bin: remap[a.bin], oi: a.oi, x: a.x, y: a.y };
+      }
+      for (let t = 0; t < 12 && Date.now() < deadline; t++) {
+        const rows2 = bins2.map(r => r.slice());
+        const tryAt = at2.slice();
+        const ev = evicted.slice().sort((a, b) => pieces[b].count - pieces[a].count);
+        if (t > 0) for (let i = ev.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const v = ev[i]; ev[i] = ev[j]; ev[j] = v; }
+        let ok = true;
+        for (const pi of ev) {
+          const p = pieces[pi];
+          let bb = -1, bs = null, bscore = Infinity;
+          for (let b = 0; b < rows2.length; b++) {
+            const s = findSpot(rows2[b], p, t === 0 ? 0 : 1 + rnd() * 6);
+            if (!s) continue;
+            const sc = s.y * (bw + 1) + s.x + b * 0.5;
+            if (sc < bscore) { bscore = sc; bb = b; bs = s; }
+          }
+          if (bb < 0) { ok = false; break; }
+          stamp(rows2[bb], p.o[bs.oi], bs.x, bs.y);
+          tryAt[pi] = { bin: bb, oi: bs.oi, x: bs.x, y: bs.y };
+        }
+        if (ok) { best = { bins: best.bins - 1, at: tryAt }; improved = true; break; }
+      }
+      if (improved) break;
+    }
+    if (!improved) break;
+  }
+  if (best.bins >= boards.length) return null;
+  // 把摆放结果铺成每张实体板的格子矩阵，并生成搬运对照
+  const bins = Array.from({ length: best.bins }, () => ({
+    cells: Array.from({ length: bh }, () => new Array(bw).fill(null)), items: [],
+  }));
+  for (let pi = 0; pi < pieces.length; pi++) {
+    const p = pieces[pi], a = best.at[pi], o = p.o[a.oi], bin = bins[a.bin];
+    for (const c of p.cells) {
+      const r = boardPieceRot(p, o.rot, c.x, c.y);
+      const gx = a.x + r[0], gy = a.y + r[1];
+      if (gx < 0 || gy < 0 || gx >= bw || gy >= bh) return null;
+      if (bin.cells[gy][gx]) return null;
+      bin.cells[gy][gx] = c.c;
+    }
+    bin.items.push({
+      pieceNo: pi, fromBoard: p.board, rot: o.rot, x: a.x, y: a.y, w: o.w, h: o.h, count: p.count,
+      artText: '原板' + (p.board + 1) + ' 列' + (p.ox - (m.ox || 0) + 1) + '-'
+        + (p.ox - (m.ox || 0) + p.w) + ' 行' + boardRowLabel(p.oy - (m.oy || 0)) + '-'
+        + boardRowLabel(p.oy - (m.oy || 0) + p.h - 1),
+    });
+  }
+  return { pieces, bins, from: boards.length, to: bins.length, lb, ms: Date.now() - t0 };
+}
+function boardPieceRotName(rot) { return rot === 1 ? '旋转90°' : rot === 2 ? '旋转180°' : rot === 3 ? '旋转270°' : '不旋转'; }
 
 // 合并后的板可能伸出补白后的网格，图纸再补一圈空白格把它们包进来（只影响本次生成，不动预览数据）
 function boardExpandLayout(quant, m, boards) {
@@ -2167,12 +2685,22 @@ function boardInit() {
 }
 
 function scheduleBoardPreview(delay = 80) {
+  board.previewDirty = true;
   if (board.previewTimer) clearTimeout(board.previewTimer);
   board.previewTimer = setTimeout(() => {
     board.previewTimer = null;
     const token = ++board.previewToken;
     requestAnimationFrame(() => { if (token === board.previewToken) renderBoardPreview(); });
   }, delay);
+}
+
+// 生成前确保预览是最新的：有未消化的参数变化就立刻重算，否则复用现有四版
+// （四版预览要跑聚类，约 0.5s；参数没动时生成不该为它再等一遍）
+function boardEnsurePreviewFresh() {
+  if (!board.previewDirty && board.versions.length) return;
+  if (board.previewTimer) { clearTimeout(board.previewTimer); board.previewTimer = null; }
+  board.previewToken++;
+  renderBoardPreview();
 }
 
 function boardStyleCanvas(base, style) {
@@ -2207,6 +2735,7 @@ function boardPadVersions(versions, m) {
 // 四个风格版本都在同一份底图上做图，只按选中版做分板
 function renderBoardPreview() {
   if (!board.srcCanvas || PALETTE.length === 0 || $('board-section').hidden) return;
+  board.previewDirty = false;
   const m = boardMetrics();
   const base = boardWorkCanvas();
   const fit = $('b-fit').checked;
@@ -2222,7 +2751,16 @@ function renderBoardPreview() {
   board.layout = L;
   const sel = board.versions[board.selectedIdx] || board.versions[0];
   const boards = sel.boards;
-  board.pages = boards;
+  // 预览矩形和生成出来的图纸页是两回事：别再把矩形数组塞进 board.pages，
+  // 否则没点「生成」时结果区会提前露出来，「下载当前页」拿到的是矩形不是画布。
+  board.previewRects = boards;
+  // 参数/选区/色卡/选中的版本变了 → 上一次生成的图纸过期，作废并收起结果区。
+  // 用签名比对而不是「有预览刷新就清」，否则单纯切一下模式回来图纸就没了。
+  if (board.pages.length && board.genSig !== boardSignature(sel.quant, boards, L) + ($('b-pack').checked ? '|pack' : '|nopack')) {
+    board.pages = [];
+    board.genSig = null;
+    $('board-result-section').hidden = true;
+  }
 
   // ---- 预览画布（选中的方案）----
   const cv = $('board-preview');
@@ -2247,11 +2785,20 @@ function renderBoardPreview() {
   boards.forEach(b => { ctx.strokeRect(b.x * cw, b.y * ch, b.w * cw, b.h * ch); });
   ctx.setLineDash([]);
 
-  $('b-grid-label').textContent = `${m.cols}×${m.rows} 格`;
+  $('b-grid-label').textContent = `${m.cols}×${m.rows} 格` + (m.clamped ? '（已限到 400）' : '');
   $('b-board-label').textContent = `${boards.length} 板 · 单板 ${m.bw}×${m.bh} 格（${m.bw * m.bead}×${m.bh * m.bead} mm）`;
 
   // ---- 4 版卡片 ----
   renderBoardVersionCards(L);
+}
+
+// 生成时的输入指纹：色号矩阵 + 板矩形 + 版面尺寸，任何一项变了图纸就算过期
+function boardSignature(quant, boards, L) {
+  let s = L.cols + 'x' + L.rows + '|';
+  for (const b of boards) s += b.x + ',' + b.y + ',' + b.w + ',' + b.h + ';';
+  s += '|';
+  for (const row of quant) for (const c of row) s += c ? c.id : '.';
+  return s;
 }
 
 function renderBoardVersionCards(m) {
@@ -2305,6 +2852,142 @@ function renderBoardPages(quant, m, boards, workId) {
   const cell = 32;
   boards.forEach((b, i) => pages.push(renderBoardPage(quant, m, b, cell, workId, i + 1, boards.length)));
   return pages;
+}
+
+// 拼块省板后的图纸：每张实体板独立成页，另加一页搬运对照表
+function renderPackedPages(pack, m, workId) {
+  const pages = [renderPackedOverview(pack, m, workId)];
+  pack.bins.forEach((bin, i) => pages.push(renderPackedBoardPage(pack, i, m, workId, i + 1, pack.bins.length)));
+  return pages;
+}
+
+function renderPackedOverview(pack, m, workId) {
+  const W = 900, margin = 40;
+  const lines = [];
+  lines.push(`原 ${pack.from} 板 → 现 ${pack.to} 板 · 单板 ${m.bw}×${m.bh} 格 · 豆径 ${m.bead}mm`);
+  lines.push('生成时把每块板上成块的内容当刚性拼块重新装箱（允许平移与 90° 倍数旋转），块内相对位置不变。');
+  lines.push('按新板号出图；每页底部列有拼块来源与摆放位置，把它们放回成品图即可还原。');
+  const rows = [];
+  for (let b = 0; b < pack.bins.length; b++) {
+    for (const it of pack.bins[b].items) {
+      rows.push({ board: b + 1, it });
+    }
+  }
+  const rowH = 24;
+  const headH = margin + 30 + lines.length * 20 + 24;
+  const H = headH + Math.max(1, rows.length) * rowH + margin;
+  const c = makeCanvas(W, H);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#1F2D3D'; ctx.font = 'bold 24px sans-serif';
+  ctx.fillText(`作品ID: ${workId} · 拼块省板总览`, margin, margin);
+  ctx.font = '13px sans-serif'; ctx.fillStyle = '#4A5A70';
+  lines.forEach((ln, i) => ctx.fillText(ln, margin, margin + 34 + i * 20));
+  let y = headH;
+  ctx.font = 'bold 14px sans-serif'; ctx.fillStyle = '#1F2D3D';
+  ctx.fillText('新板号', margin, y);
+  ctx.fillText('拼块', margin + 90, y);
+  ctx.fillText('成品图位置', margin + 160, y);
+  ctx.fillText('本板位置 / 朝向', margin + 430, y);
+  ctx.fillText('颗数', margin + 700, y);
+  y += rowH;
+  ctx.font = '13px sans-serif';
+  rows.forEach(r => {
+    const it = r.it;
+    const bn = '板' + r.board;
+    ctx.fillStyle = '#1F2D3D';
+    ctx.fillText(bn, margin, y);
+    ctx.fillText('#' + it.pieceNo, margin + 90, y);
+    const range = it.artText || '';
+    ctx.fillStyle = '#4A5A70';
+    ctx.fillText(range, margin + 160, y);
+    ctx.fillText(`列${it.x + 1} 行${colLabel(it.y)} · ${boardPieceRotName(it.rot)}`, margin + 430, y);
+    ctx.fillText(String(it.count) + ' 颗', margin + 700, y);
+    y += rowH;
+  });
+  return c;
+}
+
+function renderPackedBoardPage(pack, binIdx, m, workId, pageNo, total) {
+  const bin = pack.bins[binIdx];
+  const gw = m.bw, gh = m.bh, cell = 32, margin = 40, header = 56;
+  const diagramW = gw * cell, diagramH = gh * cell;
+  const counts = {};
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+    const c = bin.cells[y][x]; if (c) counts[c.id] = (counts[c.id] || 0) + 1;
+  }
+  const used = PALETTE.filter(c => counts[c.id]).sort((a, b) => counts[b.id] - counts[a.id]);
+  const swSize = 56, swGap = 8;
+  const W = Math.max(560, diagramW + margin * 2 + 40);
+  const swCols = Math.max(1, Math.floor((W - margin * 2 + swGap) / (swSize + swGap)));
+  const swRows = Math.ceil(used.length / swCols) || 1;
+  const itemsH = 30 + bin.items.length * 20 + 10;
+  const H = margin + header + 28 + diagramH + 40 + 30 + swRows * (swSize + swGap) + itemsH + margin;
+  const c = makeCanvas(W, H);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#1F2D3D'; ctx.font = 'bold 22px sans-serif';
+  ctx.fillText(`第 ${pageNo} 板 / 共 ${total} 板`, margin, margin);
+  ctx.font = '12px sans-serif'; ctx.fillStyle = '#7A8AA0';
+  ctx.fillText(`作品 ${workId} · 拼块省板 · 单板 ${gw}×${gh} 格（${gw * m.bead}×${gh * m.bead} mm）`, margin, margin + 28);
+
+  const dX = margin + 26, dY = margin + header + 28;
+  ctx.fillStyle = '#1F2D3D'; ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+  for (let i = 0; i < gw; i++) ctx.fillText(String(i + 1), dX + i * cell + cell / 2, dY - 20);
+  ctx.textAlign = 'right';
+  for (let i = 0; i < gh; i++) ctx.fillText(colLabel(i), dX - 4, dY + i * cell + cell / 2 - 6);
+  ctx.textAlign = 'left';
+
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+    const cc = bin.cells[y][x];
+    const px = dX + x * cell, py = dY + y * cell;
+    if (!cc) { ctx.fillStyle = '#F4F8FD'; ctx.fillRect(px, py, cell, cell); continue; }
+    ctx.fillStyle = `rgba(${cc.rgb.join(',')}, 0.5)`;
+    ctx.fillRect(px, py, cell, cell);
+    ctx.font = 'bold 11px sans-serif'; ctx.fillStyle = textColorFor(cc.rgb, 0.5);
+    const tw = ctx.measureText(cc.id).width;
+    ctx.fillText(cc.id, px + (cell - tw) / 2, py + (cell - 11) / 2);
+  }
+  ctx.strokeStyle = 'rgba(0,0,0,0.3)'; ctx.lineWidth = 1;
+  for (let i = 0; i <= gw; i++) { ctx.beginPath(); ctx.moveTo(dX + i * cell + 0.5, dY); ctx.lineTo(dX + i * cell + 0.5, dY + diagramH); ctx.stroke(); }
+  for (let i = 0; i <= gh; i++) { ctx.beginPath(); ctx.moveTo(dX, dY + i * cell + 0.5); ctx.lineTo(dX + diagramW, dY + i * cell + 0.5); ctx.stroke(); }
+  ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.strokeRect(dX, dY, diagramW, diagramH);
+  // 每块拼块的外框（虚线），方便和下方清单对应
+  ctx.save();
+  ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(30,90,200,0.8)';
+  for (const it of bin.items) ctx.strokeRect(dX + it.x * cell + 1, dY + it.y * cell + 1, it.w * cell - 2, it.h * cell - 2);
+  ctx.restore();
+
+  const sY = dY + diagramH + 40;
+  ctx.fillStyle = '#1F2D3D'; ctx.font = 'bold 16px sans-serif';
+  ctx.fillText(`本板用色（${used.length} 色）`, margin, sY);
+  used.forEach((color, i) => {
+    const row = Math.floor(i / swCols), col = i % swCols;
+    const x = margin + col * (swSize + swGap), y = sY + 28 + row * (swSize + swGap);
+    ctx.fillStyle = `rgb(${color.rgb.join(',')})`;
+    ctx.fillRect(x, y, swSize, swSize);
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 1; ctx.strokeRect(x, y, swSize, swSize);
+    ctx.fillStyle = textColorFor(color.rgb);
+    ctx.font = 'bold 12px sans-serif';
+    const tw = ctx.measureText(color.id).width;
+    ctx.fillText(color.id, x + (swSize - tw) / 2, y + (swSize - 14) / 2);
+    ctx.font = '10px sans-serif';
+    ctx.fillText('×' + counts[color.id], x + 3, y + swSize - 12);
+  });
+
+  let iy = sY + 30 + swRows * (swSize + swGap) + 14;
+  ctx.fillStyle = '#1F2D3D'; ctx.font = 'bold 16px sans-serif';
+  ctx.fillText(`本板拼块（${bin.items.length} 块）`, margin, iy);
+  iy += 26;
+  ctx.font = '12px sans-serif';
+  bin.items.forEach(it => {
+    ctx.fillStyle = '#1F2D3D';
+    ctx.fillText(`#${it.pieceNo}  ${it.artText || ''} · 本板 列${it.x + 1} 行${colLabel(it.y)} 起 · ${boardPieceRotName(it.rot)} · ${it.count} 颗`, margin, iy);
+    iy += 20;
+  });
+  return c;
 }
 
 function renderBoardOverview(quant, m, boards, workId) {
@@ -2378,9 +3061,11 @@ function renderBoardPage(quant, m, b, cell, workId, pageNo, total) {
     const c = quant[gy][gx]; if (c) counts[c.id] = (counts[c.id] || 0) + 1;
   }
   const used = PALETTE.filter(c => counts[c.id]).sort((a, b) => counts[b.id] - counts[a.id]);
-  const swSize = 56, swGap = 8, swCols = 10;
-  const swRows = Math.ceil(used.length / swCols) || 1;
+  const swSize = 56, swGap = 8;
   const W = Math.max(560, diagramW + margin * 2 + 40);
+  // 色卡每行几块按画布宽度算，窄板（diagramW 小、W=560）时 10 列会画到画外
+  const swCols = Math.max(1, Math.floor((W - margin * 2 + swGap) / (swSize + swGap)));
+  const swRows = Math.ceil(used.length / swCols) || 1;
   const H = margin + header + 28 + diagramH + 40 + 30 + swRows * (swSize + swGap) + margin;
   const c = makeCanvas(W, H);
   const ctx = c.getContext('2d');
@@ -2412,7 +3097,7 @@ function renderBoardPage(quant, m, b, cell, workId, pageNo, total) {
     if (!cc) { ctx.fillStyle = '#F4F8FD'; ctx.fillRect(px, py, cell, cell); continue; }
     ctx.fillStyle = `rgba(${cc.rgb.join(',')}, 0.5)`;
     ctx.fillRect(px, py, cell, cell);
-    ctx.font = 'bold 11px sans-serif'; ctx.fillStyle = textColorFor(cc.rgb);
+    ctx.font = 'bold 11px sans-serif'; ctx.fillStyle = textColorFor(cc.rgb, 0.5);
     const tw = ctx.measureText(cc.id).width;
     ctx.fillText(cc.id, px + (cell - tw) / 2, py + (cell - 11) / 2);
   }
@@ -2471,7 +3156,7 @@ function paintBoardPage() {
 function boardGenerate() {
   if (!board.srcCanvas) throw new Error('没有源图片，请重新上传');
   if (PALETTE.length === 0) throw new Error('色卡没加载完');
-  renderBoardPreview();
+  boardEnsurePreviewFresh();
   const sel = board.versions[board.selectedIdx];
   if (!sel) throw new Error('预览还没生成好');
   const any = sel.filled.some(row => row.some(v => v));
@@ -2479,10 +3164,25 @@ function boardGenerate() {
   board.workId = 'ID_' + Date.now().toString(36);
   // 生成时合并边角上没拼满的板（预览仍用 sel.boards，不受影响）
   const L = board.layout, m = boardMetrics();
-  const merged = boardCompact(sel.filled, L.cols, L.rows, m.bw, m.bh, sel.boards, 600);
+  const tGen = Date.now();
+  const merged = boardCompact(sel.filled, L.cols, L.rows, m.bw, m.bh, sel.boards, 450);
   const ex = boardExpandLayout(sel.quant, L, merged);
-  board.mergedFrom = sel.boards.length; board.mergedTo = merged.length;
-  showBoardPages(renderBoardPages(ex.quant, ex.m, ex.boards, board.workId));
+  let pack = null;
+  if ($('b-pack').checked) {
+    // 拼块省板：从「补白后的版面」出发，把每块板上的连通内容当刚性拼块重新装箱
+    // 原少板搜索最多用 450ms，这里总预算压在 0.5s 左右：先给原算法留够，剩下给装箱
+    const left = Math.max(120, 500 - (Date.now() - tGen));
+    pack = boardPiecePack(ex.quant, ex.m, ex.boards, m.bw, m.bh, left);
+  }
+  board.mergedFrom = sel.boards.length;
+  if (pack) {
+    board.mergedTo = pack.to; board.packUsed = true;
+    showBoardPages(renderPackedPages(pack, m, board.workId));
+  } else {
+    board.mergedTo = merged.length; board.packUsed = false;
+    showBoardPages(renderBoardPages(ex.quant, ex.m, ex.boards, board.workId));
+  }
+  board.genSig = boardSignature(sel.quant, sel.boards, L) + ($('b-pack').checked ? '|pack' : '|nopack');
 }
 
 init();
