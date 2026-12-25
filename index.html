@@ -2368,6 +2368,38 @@ function boardTilesBandedTransposed(filled, cols, rows, bw, bh, ox) {
   return boardTilesBanded(T, rows, cols, bh, bw, ox).map(t => ({ x: t.y, y: t.x, w: t.h, h: t.w }));
 }
 
+// 限框版贪心：板必须完全落在成品画面内（0..cols-bw / 0..rows-bh）
+function boardTilesGreedyBounded(P, W1, cols, rows, bw, bh) {
+  if (bw > cols || bh > rows) return [];
+  const cover = new Uint8Array(cols * rows);
+  let covered = 0;
+  const total = P[rows * W1 + cols];
+  const boards = [];
+  const rectSum = (x0, y0, x1, y1) => (x0 >= x1 || y0 >= y1) ? 0
+    : P[y1 * W1 + x1] - P[y0 * W1 + x1] - P[y1 * W1 + x0] + P[y0 * W1 + x0];
+  while (covered < total) {
+    let sx = -1, sy = -1;
+    for (let y = 0; y < rows && sx < 0; y++) for (let x = 0; x < cols; x++) {
+      if (P[(y + 1) * W1 + x + 1] - P[y * W1 + x + 1] - P[(y + 1) * W1 + x] + P[y * W1 + x] > 0 && !cover[y * cols + x]) { sx = x; sy = y; break; }
+    }
+    if (sx < 0) break;
+    let bestGain = -1, bax = sx, bay = sy;
+    const xa = Math.max(0, Math.min(sx, cols - bw)), xb = Math.min(xa + bw - 1, sx);
+    const ya = Math.max(0, Math.min(sy, rows - bh)), yb = Math.min(ya + bh - 1, sy);
+    for (let ay = ya; ay <= yb; ay++) for (let ax = xa; ax <= xb; ax++) {
+      let gain = rectSum(ax, ay, ax + bw, ay + bh);
+      for (let yy = ay; yy < ay + bh; yy++) for (let xx = ax; xx < ax + bw; xx++) if (cover[yy * cols + xx]) gain--;
+      if (gain > bestGain) { bestGain = gain; bax = ax; bay = ay; }
+    }
+    boards.push({ x: bax, y: bay, w: bw, h: bh });
+    for (let yy = bay; yy < bay + bh; yy++) for (let xx = bax; xx < bax + bw; xx++) {
+      const k = yy * cols + xx;
+      if (P[(yy + 1) * W1 + xx + 1] - P[yy * W1 + xx + 1] - P[(yy + 1) * W1 + xx] + P[yy * W1 + xx] > 0 && !cover[k]) { cover[k] = 1; covered++; }
+    }
+  }
+  return covered === total ? boards : [];
+}
+
 function boardPack(filled, cols, rows, bw, bh) {
   const W1 = cols + 1;
   const P = new Int32Array(W1 * (rows + 1));
@@ -2390,15 +2422,29 @@ function boardPack(filled, cols, rows, bw, bh) {
     cands.push(boardTilesBandedTransposed(filled, cols, rows, bw, bh, ox));
   }
   cands.push(boardTilesGreedy(P, W1, cols, rows, bw, bh));
+  cands.push(boardTilesGreedyBounded(P, W1, cols, rows, bw, bh));
   // 只接受「互不重叠 + 完整覆盖」的候选，板数最少者胜出；
   // 按板数升序试，命中第一个合法候选即停（全量校验 784 个候选在 100×100 上要 1 秒）
-  cands.sort((a, b) => a.length - b.length);
+  const pickBest = (list) => {
+    list.sort((a, b) => a.length - b.length);
+    let found = null;
+    for (const t of list) {
+      if (found && t.length >= found.length) break;
+      if (!boardTilesOk(t, filled, cols, rows)) continue;
+      found = t;
+    }
+    return found;
+  };
+  // 限框优先：所有板都落在成品画面内，预览不会被撑大、也能保持比例；
+  // 画面格数不是板格数的整数倍时（如 30×30 放 29×29 板，两块并排要 58 格）限框无解，回退到允许伸出。
+  const b = bw <= cols && bh <= rows;
+  const inFrame = (t) => t.every(r => r.x >= 0 && r.y >= 0 && r.w <= cols && r.h <= rows && r.x + r.w <= cols && r.y + r.h <= rows);
   let best = null;
-  for (const t of cands) {
-    if (best && t.length >= best.length) break;
-    if (!boardTilesOk(t, filled, cols, rows)) continue;
-    best = t;
+  if (b) {
+    const bounded = cands.filter(inFrame);
+    best = pickBest(bounded);
   }
+  if (!best) best = pickBest(cands);
   if (!best) return [];
   // 板坐标不能再平移（会破坏覆盖关系），允许板部分伸出画面，图纸那边按「画外 = 空白格」画
   best.sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2) || (a.x + a.w / 2) - (b.x + b.w / 2));
@@ -3022,14 +3068,16 @@ function renderBoardPreview() {
 
   // ---- 预览画布（选中的方案）----
   const cv = $('board-preview');
-  const maxW = 240;
-  const ratio = L.rows / L.cols;
-  const w = maxW, h = Math.max(40, Math.round(maxW * ratio));
+  const maxW = 240, maxH = 240;
+  // 宽高用同一个比例尺（contain），格子永远是正方形；之前 h 取 round(w*rows/cols) 再被 Math.max(40,…) 兜底，
+  // 窄版面会被拉高，方块格变成长方形
+  const s = Math.min(maxW / L.cols, maxH / L.rows);
+  const w = Math.max(1, Math.round(L.cols * s)), h = Math.max(1, Math.round(L.rows * s));
   cv.width = w; cv.height = h;
   const ctx = cv.getContext('2d');
   ctx.imageSmoothingEnabled = false;
   ctx.fillStyle = 'white'; ctx.fillRect(0, 0, w, h);
-  const cw = w / L.cols, ch = h / L.rows;
+  const cw = s, ch = s;
   for (let y = 0; y < L.rows; y++) for (let x = 0; x < L.cols; x++) {
     const c = sel.quant[y][x]; if (!c) continue;
     ctx.fillStyle = `rgb(${c.rgb.join(',')})`;
@@ -3070,11 +3118,14 @@ function renderBoardVersionCards(m) {
     card.innerHTML = `<div class="preview-meta"><strong>${v.name}</strong><br><span class="muted">${m.origCols}×${m.origRows} 格 · ${count} 板</span></div>`;
     const c = document.createElement('canvas');
     const size = 360;
-    c.width = size; c.height = size;
+    // 画布按版面宽高比定尺寸（不再固定 360×360），像素比例尺统一用 s，格子保持正方形
+    const s = Math.min(size / m.cols, size / m.rows);
+    const cwPx = Math.max(1, Math.round(m.cols * s)), chPx = Math.max(1, Math.round(m.rows * s));
+    c.width = cwPx; c.height = chPx;
     const x = c.getContext('2d');
     x.imageSmoothingEnabled = false;
-    const cw = size / m.cols, ch = size / m.rows;
-    x.fillStyle = 'white'; x.fillRect(0, 0, size, size);
+    const cw = s, ch = s;
+    x.fillStyle = 'white'; x.fillRect(0, 0, c.width, c.height);
     for (let yy = 0; yy < m.rows; yy++) for (let xx = 0; xx < m.cols; xx++) {
       const cc = v.quant[yy][xx]; if (!cc) continue;
       x.fillStyle = `rgb(${cc.rgb.join(',')})`;
