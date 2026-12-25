@@ -395,6 +395,45 @@
           </div>
         </div>
 
+        <div class="control-group">
+          <h3>自动抠图</h3>
+          <div class="control-row">
+            <button class="primary" id="b-auto-cut" style="flex:1;">自动抠图</button>
+            <button id="b-auto-cut-clear" style="flex:1;">还原</button>
+          </div>
+          <div class="hint">按四边像素估背景色，只剔除与边缘连通、且与背景色足够接近的像素；结果写入上面的选区，仍可继续用画笔/橡皮/套索修补。「还原」把选区恢复成整张图</div>
+          <div class="control-row" style="margin-top:12px;">
+            <span class="label">颜色容差</span>
+            <input type="range" id="b-cut-tol" min="0" max="100" step="1" value="25">
+            <span class="value" id="b-cut-tol-label">25</span>
+          </div>
+          <div class="hint">ΔE 色差阈值，调大剔得多、调小更保守</div>
+          <div class="control-row" style="margin-top:10px;">
+            <span class="label">边缘取样</span>
+            <input type="range" id="b-cut-sample" min="1" max="20" step="1" value="2">
+            <span class="value" id="b-cut-sample-label">2px</span>
+          </div>
+          <div class="hint">取画面四周多少像素来估背景色；背景有杂色时调大</div>
+          <div class="control-row" style="margin-top:10px;">
+            <span class="label">收缩/扩张</span>
+            <input type="range" id="b-cut-edge" min="-3" max="3" step="1" value="0">
+            <span class="value" id="b-cut-edge-label">0px</span>
+          </div>
+          <div class="hint">负数把保留区往回收（去毛边），正数往外扩（补回被吃掉的边）</div>
+          <div class="control-row" style="margin-top:10px;">
+            <span class="label">最小碎块</span>
+            <input type="range" id="b-cut-minarea" min="0" max="5" step="0.1" value="0.2">
+            <span class="value" id="b-cut-minarea-label">0.2%</span>
+          </div>
+          <div class="hint">小于全图该比例的孤立保留块会被清掉（去噪点）</div>
+          <div class="control-row" style="margin-top:10px;">
+            <span class="label">格子覆盖率</span>
+            <input type="range" id="b-cell-fill" min="10" max="90" step="5" value="50">
+            <span class="value" id="b-cell-fill-label">50%</span>
+          </div>
+          <div class="hint">降采样时，一格内被保留像素占比达到该值才留格，否则算空格</div>
+        </div>
+
         <div class="hint" style="margin: 0 0 10px 2px;">风格在下方「4 版预览」里点选</div>
 
         <div class="control-group">
@@ -1539,6 +1578,32 @@ function bindBoardEvents() {
     drawBoardCanvas(); scheduleBoardPreview();
   });
 
+  $('b-auto-cut').addEventListener('click', () => {
+    if (!board.srcCanvas) return;
+    try {
+      const ok = boardAutoCut();
+      if (ok) showDebug('自动抠图完成 · 可继续用画笔/橡皮/套索修补');
+      else showDebug('自动抠图没留下任何像素，调小颜色容差再试', true);
+      setTimeout(() => showDebug(''), 2500);
+    } catch (err) { showDebug('自动抠图失败: ' + err.message, true); console.error(err); }
+  });
+  $('b-auto-cut-clear').addEventListener('click', () => {
+    if (!board.maskCtx) return;
+    board.maskCtx.clearRect(0, 0, board.imgW, board.imgH);
+    board.hasMask = false;
+    drawBoardCanvas(); scheduleBoardPreview();
+  });
+  const bCut = (id, lab, fmt) => $(id).addEventListener('input', e => {
+    const v = parseFloat(e.target.value);
+    $(lab).textContent = fmt(v);
+    if (id === 'b-cell-fill') { board.cellFill = v / 100; scheduleBoardPreview(); }
+  });
+  bCut('b-cut-tol','b-cut-tol-label', v => String(v));
+  bCut('b-cut-sample','b-cut-sample-label', v => v + 'px');
+  bCut('b-cut-edge','b-cut-edge-label', v => (v > 0 ? '+' : '') + v + 'px');
+  bCut('b-cut-minarea','b-cut-minarea-label', v => v.toFixed(1) + '%');
+  bCut('b-cell-fill','b-cell-fill-label', v => v + '%');
+
   ['b-fin-w','b-fin-h','b-bead','b-bw','b-bh'].forEach(id => $(id).addEventListener('input', scheduleBoardPreview));
   $('b-fit').addEventListener('change', scheduleBoardPreview);
   $('b-pack').addEventListener('change', () => {
@@ -1769,6 +1834,7 @@ const board = {
   mask: null, maskCtx: null, dispCtx: null,
   hasMask: false, drawing: false, dragMode: null, tool: 'brush',
   lasso: false, lassoPts: [], rectOn: false, rectPts: [],
+  cellFill: 0.5,
   brightness: 0, saturation: 0, contrast: 0, sharpness: 0, priority: 0,
   previewTimer: null, previewToken: 0, previewDirty: false,
   versions: [], selectedIdx: 0, pages: [], pageIdx: 0, workId: '',
@@ -1988,23 +2054,215 @@ function boardDownsample(canvas, cols, rows) {
   const sw = canvas.width, sh = canvas.height;
   const data = canvas.getContext('2d').getImageData(0, 0, sw, sh).data;
   const cellW = sw / cols, cellH = sh / rows;
+  const needFill = Math.max(0, Math.min(1, board.cellFill != null ? board.cellFill : 0.5));
   const out = [];
   for (let y = 0; y < rows; y++) {
     const row = [];
     for (let x = 0; x < cols; x++) {
       const x0 = Math.floor(x * cellW), x1 = Math.max(x0 + 1, Math.floor((x + 1) * cellW));
       const y0 = Math.floor(y * cellH), y1 = Math.max(y0 + 1, Math.floor((y + 1) * cellH));
-      let r = 0, g = 0, b = 0, cnt = 0;
+      let r = 0, g = 0, b = 0, cnt = 0, total = 0;
       for (let py = y0; py < y1; py++) for (let px = x0; px < x1; px++) {
         const idx = (py * sw + px) * 4;
-        if (data[idx + 3] === 0) continue;
+        total++;
+        if (data[idx + 3] < 128) continue;
         r += data[idx]; g += data[idx+1]; b += data[idx+2]; cnt++;
       }
-      row.push(cnt === 0 ? null : [Math.round(r / cnt), Math.round(g / cnt), Math.round(b / cnt)]);
+      // 覆盖率阈值：一格内保留像素占比不足时算空格（默认 50%，可调）
+      row.push(total === 0 || cnt / total < needFill ? null : [Math.round(r / cnt), Math.round(g / cnt), Math.round(b / cnt)]);
     }
     out.push(row);
   }
   return out;
+}
+
+// ================== 自动抠图（颜色键 + 边缘连通） ==================
+// 思路：取四边像素估出若干个背景色（边框常是纯色，也允许稍有杂色）；
+// 从画面边缘出发做 BFS，只有「与背景色足够接近」的像素才会被连带着判成背景，
+// 这样主体内部即使有和背景同色的区域也不会被误伤。
+function autoCutParams() {
+  return {
+    tol: Math.max(0, parseFloat($('b-cut-tol').value) || 0),
+    sample: Math.max(1, parseInt($('b-cut-sample').value, 10) || 1),
+    edge: parseInt($('b-cut-edge').value, 10) || 0,
+    minArea: Math.max(0, Math.min(100, parseFloat($('b-cut-minarea').value) || 0)) / 100,
+  };
+}
+
+// sRGB -> CIE Lab（与 rgbToLab 同一套公式，但无数组分配，逐像素跑得动）
+const _cutLinearLut = (() => {
+  const t = new Float32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const c = i / 255;
+    t[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  }
+  return t;
+})();
+function _rgbToLabFlat(r, g, b) {
+  const R = _cutLinearLut[r], G = _cutLinearLut[g], B = _cutLinearLut[b];
+  let X = R * 0.4124564 + G * 0.3575761 + B * 0.1804375;
+  let Y = R * 0.2126729 + G * 0.7151522 + B * 0.0721750;
+  let Z = R * 0.0193339 + G * 0.1191920 + B * 0.9503041;
+  X /= 0.95047; Z /= 1.08883;
+  X = X > 0.008856 ? Math.cbrt(X) : 7.787 * X + 16 / 116;
+  Y = Y > 0.008856 ? Math.cbrt(Y) : 7.787 * Y + 16 / 116;
+  Z = Z > 0.008856 ? Math.cbrt(Z) : 7.787 * Z + 16 / 116;
+  return [116 * Y - 16, 500 * (X - Y), 200 * (Y - Z)];
+}
+
+// 统计四边 band 像素的颜色直方图（4bit/通道），取占比最多的几类当背景色
+function estimateCutBgColors(data, w, h, band) {
+  const bins = new Map(); // key -> {n, r, g, b}
+  let nSamples = 0;
+  const visit = (x, y) => {
+    const idx = (y * w + x) * 4;
+    if (data[idx + 3] === 0) return;
+    const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+    const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+    let bin = bins.get(key);
+    if (!bin) { bin = { n: 0, r: 0, g: 0, b: 0 }; bins.set(key, bin); }
+    bin.n++; bin.r += r; bin.g += g; bin.b += b; nSamples++;
+  };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (x < band || x >= w - band || y < band || y >= h - band) visit(x, y);
+  }
+  if (!nSamples) return [];
+  const sorted = Array.from(bins.values()).sort((a, b) => b.n - a.n);
+  const reps = [];
+  const minCount = Math.max(2, Math.round(nSamples * 0.01));
+  for (const c of sorted) {
+    if (c.n < minCount) break;
+    reps.push(_rgbToLabFlat(Math.round(c.r / c.n), Math.round(c.g / c.n), Math.round(c.b / c.n)));
+    if (reps.length >= 6) break;
+  }
+  // 只有一类颜色时也保证至少有一个参考色
+  if (!reps.length) { const c = sorted[0]; reps.push(_rgbToLabFlat(Math.round(c.r / c.n), Math.round(c.g / c.n), Math.round(c.b / c.n))); }
+  return reps;
+}
+
+// keep[i] = 1 表示保留，0 表示被抠掉（背景）
+function autoCutKeepMask(data, w, h, params) {
+  const tol = params.tol, tol2 = tol * tol;
+  const band = Math.max(1, Math.min(params.sample, Math.floor(Math.min(w, h) / 4)));
+  const reps = estimateCutBgColors(data, w, h, band);
+  const N = w * h;
+  // 1) 逐像素判「像不像背景色」
+  const isBgLike = new Uint8Array(N);
+  for (let i = 0, p = 0; i < N; i++, p += 4) {
+    const lab = _rgbToLabFlat(data[p], data[p + 1], data[p + 2]);
+    let hit = 0;
+    for (let k = 0; k < reps.length; k++) {
+      const dr = lab[0] - reps[k][0], dg = lab[1] - reps[k][1], db = lab[2] - reps[k][2];
+      if (dr * dr + dg * dg + db * db <= tol2) { hit = 1; break; }
+    }
+    isBgLike[i] = hit;
+  }
+  // 2) 从四条边灌洪：只有连到边缘的背景色区域才算背景
+  const bg = new Uint8Array(N);
+  const queue = new Int32Array(N);
+  let qh = 0, qt = 0;
+  const push = (i) => { if (isBgLike[i] && !bg[i]) { bg[i] = 1; queue[qt++] = i; } };
+  for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+  for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+  while (qh < qt) {
+    const i = queue[qh++];
+    const x = i % w, y = (i / w) | 0;
+    if (x > 0) push(i - 1);
+    if (x < w - 1) push(i + 1);
+    if (y > 0) push(i - w);
+    if (y < h - 1) push(i + w);
+  }
+  // 3) 保留区 = 非背景
+  let keep = new Uint8Array(N);
+  for (let i = 0; i < N; i++) keep[i] = bg[i] ? 0 : 1;
+
+  // 4) 收缩/扩张（3x3 方形邻域；负=收缩去毛边，正=外扩补边）
+  const erode = (src) => {
+    const dst = new Uint8Array(N);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let v = 1;
+      for (let dy = -1; dy <= 1 && v; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || nx >= w || ny < 0 || ny >= h) { v = 0; break; } // 边界外算背景，防止扩张贴图边
+        if (!src[ny * w + nx]) { v = 0; break; }
+      }
+      dst[y * w + x] = v;
+    }
+    return dst;
+  };
+  const dilate = (src) => {
+    const dst = new Uint8Array(N);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let v = 0;
+      for (let dy = -1; dy <= 1 && !v; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+        if (src[ny * w + nx]) { v = 1; break; }
+      }
+      dst[y * w + x] = v;
+    }
+    return dst;
+  };
+  for (let k = 0; k < Math.abs(params.edge); k++) keep = params.edge < 0 ? erode(keep) : dilate(keep);
+
+  // 5) 去小碎块：保留区里面积 < minArea 的连通块清掉
+  if (params.minArea > 0) {
+    const minCells = Math.max(1, Math.round(N * params.minArea));
+    const seen = new Uint8Array(N);
+    for (let start = 0; start < N; start++) {
+      if (!keep[start] || seen[start]) continue;
+      const comp = [start]; seen[start] = 1;
+      for (let c = 0; c < comp.length; c++) {
+        const i = comp[c], x = i % w, y = (i / w) | 0;
+        if (x > 0 && keep[i - 1] && !seen[i - 1]) { seen[i - 1] = 1; comp.push(i - 1); }
+        if (x < w - 1 && keep[i + 1] && !seen[i + 1]) { seen[i + 1] = 1; comp.push(i + 1); }
+        if (y > 0 && keep[i - w] && !seen[i - w]) { seen[i - w] = 1; comp.push(i - w); }
+        if (y < h - 1 && keep[i + w] && !seen[i + w]) { seen[i + w] = 1; comp.push(i + w); }
+      }
+      if (comp.length < minCells) for (const i of comp) keep[i] = 0;
+    }
+  }
+  return keep;
+}
+
+function boardAutoCut() {
+  if (!board.srcCanvas || !board.maskCtx) return false;
+  const maxDim = 1000;
+  const k = Math.min(1, maxDim / Math.max(board.imgW, board.imgH));
+  const w = Math.max(1, Math.round(board.imgW * k));
+  const h = Math.max(1, Math.round(board.imgH * k));
+  const work = makeCanvas(w, h);
+  const wctx = work.getContext('2d');
+  wctx.imageSmoothingEnabled = true;
+  wctx.imageSmoothingQuality = 'high';
+  wctx.drawImage(board.srcCanvas, 0, 0, w, h);
+  const data = wctx.getImageData(0, 0, w, h).data;
+  const params = autoCutParams();
+  const keep = autoCutKeepMask(data, w, h, params);
+  let keptPixels = 0;
+  for (let i = 0; i < keep.length; i++) keptPixels += keep[i];
+  if (!keptPixels) return false;   // 全被抠光，多半是容差调过头，保留原选区不动
+  // 写回 mask（白=保留）：先在分析尺寸画好，再平滑缩放到原图尺寸
+  const small = makeCanvas(w, h);
+  const sctx = small.getContext('2d');
+  const img = sctx.createImageData(w, h);
+  for (let i = 0; i < keep.length; i++) {
+    if (!keep[i]) continue;
+    const p = i * 4;
+    img.data[p] = 255; img.data[p + 1] = 255; img.data[p + 2] = 255; img.data[p + 3] = 255;
+  }
+  sctx.putImageData(img, 0, 0);
+  const mctx = board.maskCtx;
+  mctx.save();
+  mctx.clearRect(0, 0, board.imgW, board.imgH);
+  mctx.imageSmoothingEnabled = true;
+  mctx.imageSmoothingQuality = 'high';
+  mctx.drawImage(small, 0, 0, board.imgW, board.imgH);
+  mctx.restore();
+  board.hasMask = true;
+  drawBoardCanvas();
+  scheduleBoardPreview();
+  return true;
 }
 
 function boardFitCanvas(work, m) {
